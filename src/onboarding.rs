@@ -593,6 +593,7 @@ mod tests {
     #[test]
     fn setup_walks_through_four_steps_and_saves_the_choice() {
         let d = folder();
+        let _lock = crate::settings::TEST_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
         let cfg = tempfile::tempdir().unwrap();
         // SAFETY: only this test reads REMOLD_CONFIG_DIR.
         unsafe { std::env::set_var("REMOLD_CONFIG_DIR", cfg.path()) };

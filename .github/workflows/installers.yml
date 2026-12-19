@@ -30,15 +30,16 @@ jobs:
 
   windows:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
-    strategy:
-      fail-fast: false
-      matrix:
-        shell: [pwsh, powershell]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Install with install.ps1 (${{ matrix.shell }})
-        shell: ${{ matrix.shell }}
+      # Windows PowerShell 5.1, which every Windows has.
+      - name: Install with install.ps1
+        shell: powershell
+        run: Get-Content -Raw install.ps1 | Invoke-Expression
+      # And again from PowerShell 7, over the first.
+      - name: Install again with PowerShell 7
+        shell: pwsh
         run: Get-Content -Raw install.ps1 | Invoke-Expression
       - name: Run it from a new shell, on the PATH
         shell: pwsh

@@ -150,6 +150,11 @@ pub fn tilde(p: &Path) -> String {
     p.display().to_string()
 }
 
+/// Tests that point REMOLD_CONFIG_DIR somewhere hold this, so they don't
+/// read each other's settings.
+#[cfg(test)]
+pub static TEST_CONFIG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;

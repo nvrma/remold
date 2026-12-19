@@ -1800,6 +1800,7 @@ pub(crate) mod tests {
     #[test]
     fn settings_change_with_a_click_and_are_kept() {
         let d = folder();
+        let _lock = crate::settings::TEST_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
         let cfg = tempfile::tempdir().unwrap();
         // SAFETY: tests that read REMOLD_CONFIG_DIR set their own.
         unsafe { std::env::set_var("REMOLD_CONFIG_DIR", cfg.path()) };
