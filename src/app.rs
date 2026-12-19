@@ -255,7 +255,7 @@ impl App {
             }
             return r;
         }
-        let id = preset::default_for(kind.family);
+        let id = preset::default_for(kind);
         self.presets
             .iter()
             .find(|p| p.id == id)
@@ -1078,7 +1078,7 @@ pub(crate) mod tests {
         std::fs::write(d.path().join("IMG_2041.jpg"), JPG).unwrap();
         std::fs::write(d.path().join("IMG_2042.jpg"), JPG).unwrap();
         std::fs::write(d.path().join("contract.pdf"), PDF).unwrap();
-        std::fs::write(d.path().join("notes.txt"), b"hi").unwrap();
+        std::fs::write(d.path().join("notes.log"), b"hi").unwrap();
         std::fs::create_dir(d.path().join("raw")).unwrap();
         d
     }
@@ -1089,7 +1089,7 @@ pub(crate) mod tests {
         let mut app = test_app(d.path());
         let s = screen(&app, 100, 24);
         assert!(s.contains("IMG_2041.jpg") && s.contains("contract.pdf"), "{s}");
-        assert!(!s.contains("notes.txt"), "only what converts is listed");
+        assert!(!s.contains("notes.log"), "only what converts is listed");
         // "..", raw/, contract.pdf, then the photos.
         assert_eq!(app.browser.sel, 2, "starts on the first file");
         app.browser.sel = 3;
@@ -1146,7 +1146,7 @@ pub(crate) mod tests {
     fn pasted_paths_go_in_the_plan() {
         let d = folder();
         let mut app = test_app(d.path());
-        let text = format!("'{}' '{}'", d.path().join("IMG_2041.jpg").display(), d.path().join("notes.txt").display());
+        let text = format!("'{}' '{}'", d.path().join("IMG_2041.jpg").display(), d.path().join("notes.log").display());
         app.input(Event::Paste(text));
         assert_eq!(app.screen, Screen::Plan);
         assert_eq!(app.items.len(), 1);

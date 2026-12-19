@@ -30,6 +30,27 @@ pub enum Target {
     Mp3,
     M4a,
     Opus,
+    Flac,
+    Wav,
+    /// Word.
+    Docx,
+    Odt,
+    Rtf,
+    /// Plain text: from a document, or the text of a PDF.
+    Txt,
+    Md,
+    Html,
+    Epub,
+    Xlsx,
+    Ods,
+    /// The first sheet as CSV.
+    Csv,
+    /// Every sheet as its own CSV, in a folder.
+    CsvSheets,
+    /// The first sheet as JSON records.
+    Json,
+    Pptx,
+    Odp,
 }
 
 impl Target {
@@ -47,6 +68,21 @@ impl Target {
             Target::Mp3 => "mp3",
             Target::M4a => "m4a",
             Target::Opus => "opus",
+            Target::Flac => "flac",
+            Target::Wav => "wav",
+            Target::Docx => "docx",
+            Target::Odt => "odt",
+            Target::Rtf => "rtf",
+            Target::Txt => "txt",
+            Target::Md => "md",
+            Target::Html => "html",
+            Target::Epub => "epub",
+            Target::Xlsx => "xlsx",
+            Target::Ods => "ods",
+            Target::Csv | Target::CsvSheets => "csv",
+            Target::Json => "json",
+            Target::Pptx => "pptx",
+            Target::Odp => "odp",
         }
     }
 
@@ -56,6 +92,7 @@ impl Target {
             Target::Mp4 => "mp4",
             Target::Hevc => "mp4 hevc",
             Target::Av1 => "mp4 av1",
+            Target::CsvSheets => "csv sheets",
             t => t.ext(),
         }
     }
@@ -76,6 +113,22 @@ impl Target {
             Target::Mp3 => "MP3",
             Target::M4a => "M4A (AAC)",
             Target::Opus => "Opus",
+            Target::Flac => "FLAC",
+            Target::Wav => "WAV",
+            Target::Docx => "Word (DOCX)",
+            Target::Odt => "OpenDocument (ODT)",
+            Target::Rtf => "Rich text (RTF)",
+            Target::Txt => "Plain text",
+            Target::Md => "Markdown",
+            Target::Html => "Web page (HTML)",
+            Target::Epub => "Ebook (EPUB)",
+            Target::Xlsx => "Excel (XLSX)",
+            Target::Ods => "OpenDocument (ODS)",
+            Target::Csv => "CSV",
+            Target::CsvSheets => "CSV, every sheet",
+            Target::Json => "JSON",
+            Target::Pptx => "PowerPoint (PPTX)",
+            Target::Odp => "OpenDocument (ODP)",
         }
     }
 
@@ -84,13 +137,18 @@ impl Target {
         match (self, from) {
             (Target::Webp, _) => "small, sharp, works in every browser",
             (Target::Jpg, Family::Pdf) => "each page as a JPG, in a folder",
+            (Target::Jpg, Family::Slides) => "each slide as a JPG, in a folder",
+            (Target::Png, Family::Slides) => "each slide as a PNG, in a folder",
             (Target::Jpg, _) => "photos that open anywhere",
             (Target::Png, Family::Pdf) => "each page as a PNG, in a folder",
             (Target::Png, _) => "lossless, keeps transparency",
             (Target::Avif, _) => "smallest for photos, newer apps only",
             (Target::Ico, _) => "a favicon, 16 to 256 px in one file",
             (Target::Pdf, Family::Pdf) => "the same PDF, smaller",
-            (Target::Pdf, _) => "a one-page PDF",
+            (Target::Pdf, Family::Image) => "a one-page PDF",
+            (Target::Pdf, Family::Sheet) => "every sheet, ready to print or send",
+            (Target::Pdf, Family::Slides) => "the whole deck, for sharing and printing",
+            (Target::Pdf, _) => "opens the same everywhere, ready to send",
             (Target::Mp4, _) => "plays everywhere",
             (Target::Hevc, _) => "about half the size of H.264, newer devices",
             (Target::Av1, _) => "smallest video, slow to make",
@@ -102,6 +160,24 @@ impl Target {
             (Target::M4a, _) => "small and plays on every phone",
             (Target::Opus, Family::Video) => "just the sound, as Opus",
             (Target::Opus, _) => "smallest for speech and music",
+            (Target::Flac, _) => "lossless, about half the size of WAV",
+            (Target::Wav, _) => "uncompressed, for editing software",
+            (Target::Docx, _) => "opens in Word, Pages and Google Docs",
+            (Target::Odt, _) => "LibreOffice's own format",
+            (Target::Rtf, _) => "simple formatting, opens almost anywhere",
+            (Target::Txt, Family::Pdf) => "the text of every page",
+            (Target::Txt, _) => "just the words",
+            (Target::Md, _) => "plain-text writing, for notes and Git",
+            (Target::Html, Family::Sheet) => "a web page with a table per sheet",
+            (Target::Html, _) => "a web page",
+            (Target::Epub, _) => "for ebook readers",
+            (Target::Xlsx, _) => "opens in Excel, Numbers and Google Sheets",
+            (Target::Ods, _) => "LibreOffice's own format",
+            (Target::Csv, _) => "the first sheet, comma-separated",
+            (Target::CsvSheets, _) => "one CSV per sheet, in a folder",
+            (Target::Json, _) => "the first sheet as records, for code",
+            (Target::Pptx, _) => "opens in PowerPoint, Keynote and Slides",
+            (Target::Odp, _) => "LibreOffice's own format",
         }
     }
 
@@ -118,9 +194,48 @@ impl Target {
                 Target::M4a,
                 Target::Opus,
             ],
-            Family::Audio => &[Target::Mp3, Target::M4a, Target::Opus],
-            Family::Pdf => &[Target::Pdf, Target::Png, Target::Jpg],
+            Family::Audio => &[Target::Mp3, Target::M4a, Target::Opus, Target::Flac, Target::Wav],
+            Family::Pdf => &[Target::Pdf, Target::Png, Target::Jpg, Target::Txt],
+            Family::Doc => &[
+                Target::Pdf,
+                Target::Docx,
+                Target::Odt,
+                Target::Rtf,
+                Target::Txt,
+                Target::Md,
+                Target::Html,
+                Target::Epub,
+            ],
+            Family::Sheet => {
+                &[Target::Pdf, Target::Xlsx, Target::Ods, Target::Csv, Target::CsvSheets, Target::Json, Target::Html]
+            }
+            Family::Slides => &[Target::Pdf, Target::Pptx, Target::Odp, Target::Png, Target::Jpg],
         }
+    }
+
+    /// The targets for one file: a document isn't offered its own format.
+    pub fn for_kind(k: Kind) -> Vec<Target> {
+        Target::for_family(k.family)
+            .iter()
+            .copied()
+            .filter(|t| !(k.family.is_office() && t.same_as(k.format)))
+            .collect()
+    }
+
+    /// The same format as `format` (`docx`, `csv`): converting would only copy.
+    pub fn same_as(self, format: &str) -> bool {
+        match self {
+            Target::CsvSheets | Target::Json => false,
+            Target::Csv => format == "csv",
+            Target::Txt => format == "txt",
+            t => t.ext() == format,
+        }
+    }
+
+    /// Makes a folder of files, not one file.
+    pub fn is_folder(self, from: Family) -> bool {
+        self == Target::CsvSheets
+            || (matches!(from, Family::Pdf | Family::Slides) && matches!(self, Target::Png | Target::Jpg))
     }
 
     pub fn parse(s: &str) -> Option<Target> {
@@ -139,12 +254,33 @@ impl Target {
             "mp3" => Target::Mp3,
             "m4a" | "aac" => Target::M4a,
             "opus" => Target::Opus,
+            "flac" => Target::Flac,
+            "wav" | "wave" => Target::Wav,
+            "docx" | "word" => Target::Docx,
+            "odt" => Target::Odt,
+            "rtf" => Target::Rtf,
+            "txt" | "text" => Target::Txt,
+            "md" | "markdown" => Target::Md,
+            "html" | "htm" => Target::Html,
+            "epub" => Target::Epub,
+            "xlsx" | "excel" => Target::Xlsx,
+            "ods" => Target::Ods,
+            "csv" => Target::Csv,
+            "csv-sheets" | "sheets" => Target::CsvSheets,
+            "json" => Target::Json,
+            "pptx" | "powerpoint" => Target::Pptx,
+            "odp" => Target::Odp,
             _ => return None,
         })
     }
 
     pub fn is_audio(self) -> bool {
-        matches!(self, Target::Mp3 | Target::M4a | Target::Opus)
+        matches!(self, Target::Mp3 | Target::M4a | Target::Opus | Target::Flac | Target::Wav)
+    }
+
+    /// Lossless sound: no bitrate to choose.
+    pub fn is_lossless(self) -> bool {
+        matches!(self, Target::Flac | Target::Wav)
     }
 
     pub fn is_video(self) -> bool {
@@ -170,7 +306,10 @@ impl Target {
             Target::Png | Target::Ico | Target::Gif => false,
             t if t.is_audio() => false,
             Target::Pdf => from == Family::Pdf || from == Family::Image,
-            _ => true,
+            Target::Jpg => !from.is_office() || from == Family::Slides,
+            Target::Webp | Target::Avif => true,
+            t if t.is_video() => true,
+            _ => false,
         }
     }
 
@@ -210,6 +349,9 @@ pub struct Recipe {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     pub keep_metadata: bool,
+    /// PDFs: in shades of grey.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gray: bool,
     /// Added to the engine's command just before the output: the escape
     /// hatch for flags remold doesn't know.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -226,11 +368,12 @@ impl Recipe {
             quality: target.default_quality(from),
             max_px: None,
             fit: None,
-            kbps: target.is_audio().then(|| target.default_kbps(false)),
+            kbps: (target.is_audio() && !target.is_lossless()).then(|| target.default_kbps(false)),
             mono: false,
             fps: (target == Target::Gif).then_some(15),
             width: (target == Target::Gif).then_some(480),
             keep_metadata: false,
+            gray: false,
             extra_args: vec![],
         }
     }
@@ -238,6 +381,9 @@ impl Recipe {
     /// Turn quality (or the audio bitrate) up or down. False when this
     /// output has no such setting.
     pub fn nudge(&mut self, up: bool, from: Family) -> bool {
+        if self.target.is_lossless() {
+            return false;
+        }
         if self.target.is_audio() {
             let k = self.kbps.unwrap_or(self.target.default_kbps(self.mono)) as i32;
             self.kbps = Some((k + if up { 16 } else { -16 }).clamp(24, 320) as u32);
@@ -259,7 +405,9 @@ impl Recipe {
         let t = self.target;
         let mut parts: Vec<String> = Vec::new();
         let pages = kind.family == Family::Pdf && matches!(t, Target::Png | Target::Jpg);
-        if let (Some(fit), Target::Pdf, Family::Pdf) = (self.fit, t, kind.family) {
+        if let Some(words) = office_words(kind, t) {
+            parts.push(words);
+        } else if let (Some(fit), Target::Pdf, Family::Pdf) = (self.fit, t, kind.family) {
             parts.push(format!(
                 "a smaller PDF ({} images), lower if it's still over {}",
                 pdf_level(self.quality).1,
@@ -275,6 +423,10 @@ impl Recipe {
             parts.push(format!("each page as a {} at 150 dpi, in a folder", t.name()));
         } else if t == Target::Pdf && kind.family == Family::Pdf {
             parts.push(format!("a smaller PDF ({} images)", pdf_level(self.quality).1));
+        } else if t == Target::Txt && kind.family == Family::Pdf {
+            parts.push("the text of every page, as plain text".into());
+        } else if t.is_lossless() {
+            parts.push(format!("{}, lossless", t.name()));
         } else if t.is_audio() {
             let k = self.kbps.unwrap_or(t.default_kbps(self.mono));
             parts.push(format!("{} at {k} kbps{}", t.name(), if self.mono { " mono" } else { "" }));
@@ -306,6 +458,9 @@ impl Recipe {
         if kind.family == Family::Video && t.is_audio() {
             parts.push("just the sound".into());
         }
+        if self.gray {
+            parts.push("in shades of grey".into());
+        }
         if kind.family == Family::Image && t != Target::Ico && t != Target::Pdf {
             parts.push(if self.keep_metadata { "metadata kept" } else { "metadata and location removed" }.into());
         }
@@ -318,6 +473,45 @@ impl Recipe {
         }
         s
     }
+}
+
+/// What a document, sheet or deck turns into, in words.
+fn office_words(kind: Kind, t: Target) -> Option<String> {
+    if !kind.family.is_office() {
+        return None;
+    }
+    let from = kind.format;
+    Some(
+        match (kind.family, t) {
+            (Family::Sheet, Target::Pdf) => "a PDF of every sheet, laid out as LibreOffice prints it",
+            (Family::Slides, Target::Pdf) => "a PDF with one page per slide",
+            (_, Target::Pdf) if from == "md" => "a PDF, set from the Markdown by pandoc and LibreOffice",
+            (_, Target::Pdf) => "a PDF, laid out as LibreOffice prints it",
+            (Family::Slides, Target::Png | Target::Jpg) => {
+                return Some(format!("each slide as a {} at 150 dpi, in a folder", t.name()));
+            }
+            (_, Target::Docx) => "a Word document (DOCX)",
+            (_, Target::Odt) => "an OpenDocument text file (ODT)",
+            (_, Target::Rtf) => "rich text (RTF)",
+            (_, Target::Txt) => "plain text: just the words, in UTF-8",
+            (_, Target::Md) => {
+                "Markdown (GitHub style): headings, lists, links and tables; pictures aren't carried over"
+            }
+            (Family::Sheet, Target::Html) => "a web page with a table for each sheet",
+            (_, Target::Html) => "a web page (HTML)",
+            (_, Target::Epub) => "an ebook (EPUB)",
+            (_, Target::Xlsx) => "an Excel workbook (XLSX)",
+            (_, Target::Ods) => "an OpenDocument spreadsheet (ODS)",
+            (_, Target::Csv) if from == "tsv" => "CSV: commas in place of tabs, UTF-8",
+            (_, Target::Csv) => "the first sheet as CSV (UTF-8, commas)",
+            (_, Target::CsvSheets) => "every sheet as its own CSV, in a folder",
+            (_, Target::Json) => "the first sheet as JSON: one record per row, named by the header row",
+            (_, Target::Pptx) => "a PowerPoint deck (PPTX)",
+            (_, Target::Odp) => "OpenDocument slides (ODP)",
+            _ => return None,
+        }
+        .to_string(),
+    )
 }
 
 /// Ghostscript's setting for a quality: (name, how it reads to people).
@@ -385,6 +579,9 @@ pub struct Preset {
     pub width: Option<u32>,
     #[serde(default)]
     pub keep_metadata: bool,
+    /// PDFs in shades of grey.
+    #[serde(default)]
+    pub gray: bool,
     #[serde(default)]
     pub extra_args: Vec<String>,
     #[serde(skip)]
@@ -417,7 +614,7 @@ impl Preset {
                 "opus" => Target::Opus,
                 _ => Target::M4a,
             },
-            Family::Pdf => Target::Pdf,
+            Family::Pdf | Family::Doc | Family::Sheet | Family::Slides => Target::Pdf,
         });
         let mut r = Recipe::custom(target, kind.family);
         r.preset = self.id.clone();
@@ -427,9 +624,10 @@ impl Preset {
         }
         r.max_px = self.max_px;
         r.fit = self.fit_mb.map(|mb| (mb * 1e6) as u64);
-        if target.is_audio() {
+        if target.is_audio() && !target.is_lossless() {
             r.kbps = Some(self.kbps.unwrap_or(target.default_kbps(self.mono)));
         }
+        r.gray = self.gray;
         r.mono = self.mono;
         if self.fps.is_some() {
             r.fps = self.fps;
@@ -458,6 +656,7 @@ fn builtin(id: &str, name: &str, about: &str, families: &[Family], target: Optio
         fps: None,
         width: None,
         keep_metadata: false,
+        gray: false,
         extra_args: vec![],
         builtin: true,
     }
@@ -519,18 +718,66 @@ pub fn builtins() -> Vec<Preset> {
             quality: Some(80),
             ..builtin("pdf-pages", "PDF pages as images", "each page as a PNG, in a folder", &[Pdf], Some(Target::Png))
         },
-        Preset { fit_mb: Some(10.0), ..builtin("fit-10mb", "Fit under 10 MB", "as good as fits in 10 MB", &[], None) },
-        Preset { fit_mb: Some(25.0), ..builtin("fit-25mb", "Fit under 25 MB", "as good as fits in 25 MB", &[], None) },
+        Preset {
+            quality: Some(60),
+            gray: true,
+            ..builtin("gray-pdf", "Grayscale PDF", "for printing in black and white", &[Pdf], Some(Target::Pdf))
+        },
+        builtin("plain-text", "Plain text", "just the words, from a PDF or a document", &[Pdf, Doc], Some(Target::Txt)),
+        builtin(
+            "lossless-audio",
+            "Lossless audio",
+            "FLAC: nothing lost, half the size of WAV",
+            &[Audio],
+            Some(Target::Flac),
+        ),
+        builtin("doc-pdf", "Document to PDF", "Word, Markdown and more, ready to send", &[Doc], Some(Target::Pdf)),
+        builtin("word", "Word document", "DOCX for Word, Pages and Google Docs", &[Doc], Some(Target::Docx)),
+        builtin("markdown", "Markdown", "plain-text writing, for notes and Git", &[Doc], Some(Target::Md)),
+        builtin("ebook", "Ebook", "EPUB for ebook readers", &[Doc], Some(Target::Epub)),
+        builtin("sheet-pdf", "Sheet to PDF", "every sheet, ready to print or send", &[Sheet], Some(Target::Pdf)),
+        builtin("excel", "Excel workbook", "XLSX for Excel, Numbers and Google Sheets", &[Sheet], Some(Target::Xlsx)),
+        builtin("csv", "CSV", "the first sheet, comma-separated", &[Sheet], Some(Target::Csv)),
+        builtin(
+            "csv-sheets",
+            "Every sheet as CSV",
+            "one CSV per sheet, in a folder",
+            &[Sheet],
+            Some(Target::CsvSheets),
+        ),
+        builtin(
+            "json-rows",
+            "JSON records",
+            "the first sheet as JSON, one record per row",
+            &[Sheet],
+            Some(Target::Json),
+        ),
+        builtin("slides-pdf", "Slides to PDF", "one page per slide, for sharing", &[Slides], Some(Target::Pdf)),
+        builtin("slides-images", "Slides as images", "each slide as a PNG, in a folder", &[Slides], Some(Target::Png)),
+        builtin("powerpoint", "PowerPoint", "PPTX for PowerPoint, Keynote and Slides", &[Slides], Some(Target::Pptx)),
+        Preset {
+            fit_mb: Some(10.0),
+            ..builtin("fit-10mb", "Fit under 10 MB", "as good as fits in 10 MB", &[Image, Video, Audio, Pdf], None)
+        },
+        Preset {
+            fit_mb: Some(25.0),
+            ..builtin("fit-25mb", "Fit under 25 MB", "as good as fits in 25 MB", &[Image, Video, Audio, Pdf], None)
+        },
     ]
 }
 
-/// The preset a family starts with.
-pub fn default_for(f: Family) -> &'static str {
-    match f {
+/// The preset a file starts with.
+pub fn default_for(k: Kind) -> &'static str {
+    match k.family {
         Family::Image => "web-image",
         Family::Video => "phone-video",
         Family::Audio => "smaller-audio",
         Family::Pdf => "email-pdf",
+        Family::Doc => "doc-pdf",
+        // Text tables usually want to become a workbook.
+        Family::Sheet if matches!(k.format, "csv" | "tsv") => "excel",
+        Family::Sheet => "sheet-pdf",
+        Family::Slides => "slides-pdf",
     }
 }
 
@@ -580,10 +827,11 @@ pub fn parse_user(text: &str) -> Result<Vec<Preset>, String> {
 pub const EXAMPLE: &str = r#"# remold presets. Each [[preset]] shows up in the preset list next to the
 # built-in ones; using the id of a built-in one replaces it.
 #
-# target:   webp jpg png avif ico pdf mp4 hevc av1 webm gif mp3 m4a opus
-# families: image video audio pdf (optional; default: whatever the target takes)
+# target:   webp jpg png avif ico pdf · mp4 hevc av1 webm gif · mp3 m4a opus flac wav
+#           docx odt rtf txt md html epub · xlsx ods csv csv-sheets json · pptx odp
+# families: image video audio pdf doc sheet slides (optional; default: whatever the target takes)
 # quality:  0-100      max_px: images = long side, video = short side (1080 = 1080p)
-# fit_mb:   aim under this size   kbps / mono: audio   fps / width: gif
+# fit_mb:   aim under this size   kbps / mono: audio   fps / width: gif   gray: PDFs
 # extra_args: added to the engine's command just before the output file
 
 [[preset]]
@@ -653,7 +901,7 @@ pub fn estimate(kind: Kind, info: &Info, r: &Recipe) -> Estimate {
             let audio = if info.has_audio { if t == Target::Webm { 96.0 } else { 128.0 } } else { 0.0 };
             Estimate::About(((kbps + audio) * 1000.0 / 8.0 * d) as u64)
         }
-        Family::Pdf => Estimate::Unknown,
+        _ => Estimate::Unknown,
     }
 }
 
@@ -685,8 +933,13 @@ pub fn video_box(w: u32, h: u32, max: Option<u32>) -> (u32, u32) {
 /// whether it's a folder (PDF pages).
 pub fn out_name(input: &Path, kind: Kind, r: &Recipe) -> (String, bool) {
     let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "output".into());
-    if kind.family == Family::Pdf && matches!(r.target, Target::Png | Target::Jpg) {
-        return (format!("{stem}-pages"), true);
+    if r.target.is_folder(kind.family) {
+        let what = match (kind.family, r.target) {
+            (_, Target::CsvSheets) => "sheets",
+            (Family::Slides, _) => "slides",
+            _ => "pages",
+        };
+        return (format!("{stem}-{what}"), true);
     }
     let ext = r.target.ext();
     // Same format out as in: say it's the small one.
@@ -722,12 +975,24 @@ mod tests {
     #[test]
     fn every_family_has_a_default_preset_that_applies_to_it() {
         let all = builtins();
-        for f in [Family::Image, Family::Video, Family::Audio, Family::Pdf] {
-            let p = all.iter().find(|p| p.id == default_for(f)).unwrap();
+        for (f, fmt) in [
+            (Family::Image, "jpg"),
+            (Family::Video, "mp4"),
+            (Family::Audio, "wav"),
+            (Family::Pdf, "pdf"),
+            (Family::Doc, "docx"),
+            (Family::Doc, "md"),
+            (Family::Sheet, "xlsx"),
+            (Family::Sheet, "csv"),
+            (Family::Slides, "pptx"),
+        ] {
+            let k = kind(f, fmt);
+            let p = all.iter().find(|p| p.id == default_for(k)).unwrap();
             assert!(p.applies(f), "{}", p.id);
-            let r = p.recipe(kind(f, "x"));
-            assert!(Target::for_family(f).contains(&r.target), "{:?}", r.target);
+            let r = p.recipe(k);
+            assert!(Target::for_kind(k).contains(&r.target), "{:?} for {fmt}", r.target);
         }
+        assert_eq!(default_for(kind(Family::Sheet, "csv")), "excel");
     }
 
     #[test]
@@ -790,6 +1055,42 @@ mod tests {
         assert_eq!(out_name(Path::new("/p/scan.pdf"), kind(Family::Pdf, "pdf"), &r), ("scan-min.pdf".into(), false));
         let r = preset("pdf-pages").recipe(kind(Family::Pdf, "pdf"));
         assert_eq!(out_name(Path::new("/p/scan.pdf"), kind(Family::Pdf, "pdf"), &r), ("scan-pages".into(), true));
+        let deck = kind(Family::Slides, "pptx");
+        let r = preset("slides-images").recipe(deck);
+        assert_eq!(out_name(Path::new("/p/talk.pptx"), deck, &r), ("talk-slides".into(), true));
+        let book = kind(Family::Sheet, "xlsx");
+        let r = preset("csv-sheets").recipe(book);
+        assert_eq!(out_name(Path::new("/p/q3.xlsx"), book, &r), ("q3-sheets".into(), true));
+        let doc = kind(Family::Doc, "docx");
+        assert_eq!(out_name(Path::new("/p/cv.docx"), doc, &preset("doc-pdf").recipe(doc)), ("cv.pdf".into(), false));
+    }
+
+    #[test]
+    fn documents_are_never_offered_their_own_format() {
+        let docx = kind(Family::Doc, "docx");
+        let ts = Target::for_kind(docx);
+        assert!(ts.contains(&Target::Pdf) && ts.contains(&Target::Md) && !ts.contains(&Target::Docx));
+        let csv = kind(Family::Sheet, "csv");
+        let ts = Target::for_kind(csv);
+        assert!(!ts.contains(&Target::Csv) && ts.contains(&Target::Json) && ts.contains(&Target::Xlsx));
+        // A PDF can still become a smaller PDF.
+        assert!(Target::for_kind(kind(Family::Pdf, "pdf")).contains(&Target::Pdf));
+        assert!(!preset("fit-25mb").applies(Family::Doc));
+        assert!(preset("plain-text").applies(Family::Pdf) && preset("plain-text").applies(Family::Doc));
+    }
+
+    #[test]
+    fn office_recipes_describe_themselves() {
+        let md = kind(Family::Doc, "md");
+        assert!(preset("doc-pdf").recipe(md).describe(md).contains("pandoc"));
+        let x = kind(Family::Sheet, "xlsx");
+        assert!(preset("json-rows").recipe(x).describe(x).starts_with("The first sheet as JSON"));
+        let p = kind(Family::Pdf, "pdf");
+        assert!(preset("gray-pdf").recipe(p).describe(p).contains("grey"));
+        let a = kind(Family::Audio, "wav");
+        let mut r = preset("lossless-audio").recipe(a);
+        assert_eq!(r.describe(a), "FLAC, lossless");
+        assert!(!r.nudge(true, Family::Audio), "no bitrate to change");
     }
 
     #[test]

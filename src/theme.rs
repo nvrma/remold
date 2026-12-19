@@ -51,5 +51,8 @@ pub fn family(f: Family) -> (&'static str, Color) {
         Family::Video => ("▶", Color::Indexed(4)),
         Family::Audio => ("♪", Color::Indexed(6)),
         Family::Pdf => ("▤", Color::Indexed(1)),
+        Family::Doc => ("¶", Color::Indexed(12)),
+        Family::Sheet => ("▦", Color::Indexed(2)),
+        Family::Slides => ("◫", Color::Indexed(13)),
     }
 }

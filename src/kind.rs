@@ -11,15 +11,45 @@ pub enum Family {
     Video,
     Audio,
     Pdf,
+    /// Word, OpenDocument, RTF, Markdown, HTML, plain text and EPUB.
+    Doc,
+    /// Excel, OpenDocument, CSV and TSV.
+    Sheet,
+    /// PowerPoint and OpenDocument slides.
+    Slides,
 }
 
 impl Family {
+    pub const ALL: [Family; 7] =
+        [Family::Image, Family::Video, Family::Audio, Family::Pdf, Family::Doc, Family::Sheet, Family::Slides];
+
+    /// Documents, sheets and slides: converted by LibreOffice and pandoc.
+    pub fn is_office(self) -> bool {
+        matches!(self, Family::Doc | Family::Sheet | Family::Slides)
+    }
+
     pub fn word(self) -> &'static str {
         match self {
             Family::Image => "image",
             Family::Video => "video",
             Family::Audio => "audio",
             Family::Pdf => "pdf",
+            Family::Doc => "doc",
+            Family::Sheet => "sheet",
+            Family::Slides => "slides",
+        }
+    }
+
+    /// For headings and chips: `Images`, `Docs`.
+    pub fn title(self) -> &'static str {
+        match self {
+            Family::Image => "Images",
+            Family::Video => "Video",
+            Family::Audio => "Audio",
+            Family::Pdf => "PDFs",
+            Family::Doc => "Docs",
+            Family::Sheet => "Sheets",
+            Family::Slides => "Slides",
         }
     }
 
@@ -29,6 +59,9 @@ impl Family {
             Family::Video => "videos",
             Family::Audio => "audio files",
             Family::Pdf => "PDFs",
+            Family::Doc => "documents",
+            Family::Sheet => "spreadsheets",
+            Family::Slides => "slide decks",
         }
     }
 }
@@ -68,7 +101,32 @@ const FORMATS: &[(&str, Family, &str)] = &[
     ("oga", Family::Audio, "ogg"),
     ("opus", Family::Audio, "opus"),
     ("pdf", Family::Pdf, "pdf"),
+    ("docx", Family::Doc, "docx"),
+    ("doc", Family::Doc, "doc"),
+    ("odt", Family::Doc, "odt"),
+    ("rtf", Family::Doc, "rtf"),
+    ("md", Family::Doc, "md"),
+    ("markdown", Family::Doc, "md"),
+    ("html", Family::Doc, "html"),
+    ("htm", Family::Doc, "html"),
+    ("txt", Family::Doc, "txt"),
+    ("epub", Family::Doc, "epub"),
+    ("xlsx", Family::Sheet, "xlsx"),
+    ("xls", Family::Sheet, "xls"),
+    ("ods", Family::Sheet, "ods"),
+    ("csv", Family::Sheet, "csv"),
+    ("tsv", Family::Sheet, "tsv"),
+    ("pptx", Family::Slides, "pptx"),
+    ("ppt", Family::Slides, "ppt"),
+    ("odp", Family::Slides, "odp"),
 ];
+
+/// Formats whose bytes are plain text, so only the name tells them apart.
+const TEXT: &[&str] = &["md", "html", "txt", "csv", "tsv", "rtf"];
+
+/// Office formats that are zip or OLE containers, which `infer` may call
+/// only "zip" or "an Office file".
+const CONTAINERS: &[&str] = &["docx", "odt", "epub", "xlsx", "ods", "pptx", "odp", "doc", "xls", "ppt"];
 
 fn by_ext(ext: &str) -> Option<Kind> {
     let ext = ext.to_ascii_lowercase();
@@ -79,6 +137,28 @@ fn by_ext(ext: &str) -> Option<Kind> {
 pub fn detect(path: &Path) -> Option<Kind> {
     let ext = path.extension().and_then(|e| e.to_str()).and_then(by_ext);
     let sniffed = infer::get_from_path(path).ok().flatten().and_then(|t| from_mime(t.mime_type(), t.extension()));
+    if let Some(e) = ext {
+        if TEXT.contains(&e.format) {
+            // Text has no magic number: trust the name when it reads as text.
+            return looks_like_text(path).then_some(e);
+        }
+        if CONTAINERS.contains(&e.format)
+            && let Some(t) = infer::get_from_path(path).ok().flatten()
+            && matches!(
+                t.mime_type(),
+                "application/zip"
+                    | "application/x-ole-storage"
+                    | "application/x-cfb"
+                    | "application/msword"
+                    | "application/vnd.ms-excel"
+                    | "application/vnd.ms-powerpoint"
+            )
+        {
+            // A zip or an Office container named like one of its kind: the
+            // name says which.
+            return Some(e);
+        }
+    }
     match (sniffed, ext) {
         // An .m4a or .opus holds only audio, though its bytes say mp4 or ogg.
         (Some(s), Some(e)) if s.family != e.family && e.family == Family::Audio => Some(e),
@@ -106,8 +186,26 @@ fn from_mime(mime: &str, ext: &str) -> Option<Kind> {
         Family::Video => mime.starts_with("video/") || mime == "application/x-matroska",
         Family::Audio => mime.starts_with("audio/") || mime == "video/mp4",
         Family::Pdf => true,
+        Family::Doc | Family::Sheet | Family::Slides => mime.starts_with("application/") || mime.starts_with("text/"),
     };
     family_ok.then_some(kind)
+}
+
+/// No NUL bytes and valid UTF-8 (or Latin-1-ish) in the first 8 KB.
+fn looks_like_text(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let mut buf = vec![0u8; 8192];
+    let Ok(n) = f.read(&mut buf) else { return false };
+    let head = &buf[..n];
+    if head.contains(&0) {
+        return false;
+    }
+    // A cut multi-byte character at the end is fine.
+    match std::str::from_utf8(head) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none() || head.iter().filter(|b| **b < 0x09).count() == 0,
+    }
 }
 
 /// Convertible by name alone, for listing a folder quickly.
@@ -139,11 +237,28 @@ mod tests {
     }
 
     #[test]
-    fn text_files_are_not_convertible() {
+    fn text_files_are_documents_by_name() {
         let d = tempfile::tempdir().unwrap();
-        assert!(detect(&file(d.path(), "notes.txt", b"hello there\n")).is_none());
-        // A name alone doesn't make a text file an image.
+        let k = detect(&file(d.path(), "notes.txt", b"hello there\n")).unwrap();
+        assert_eq!((k.family, k.format), (Family::Doc, "txt"));
+        let k = detect(&file(d.path(), "data.csv", b"a,b\n1,2\n")).unwrap();
+        assert_eq!((k.family, k.format), (Family::Sheet, "csv"));
+        // A name alone doesn't make a text file an image, or bytes a sheet.
         assert!(detect(&file(d.path(), "fake.png", b"hello there\n")).is_none());
+        assert!(detect(&file(d.path(), "blob.csv", b"\0\x01\x02binary")).is_none());
+        assert!(detect(&file(d.path(), "notes.log", b"hello\n")).is_none());
+    }
+
+    #[test]
+    fn office_files_are_read_from_their_container() {
+        let d = tempfile::tempdir().unwrap();
+        // A zip that only its name calls a workbook.
+        let zip = b"PK\x03\x04\x14\0\0\0\0\0";
+        let k = detect(&file(d.path(), "q3.xlsx", zip)).unwrap();
+        assert_eq!((k.family, k.format), (Family::Sheet, "xlsx"));
+        let k = detect(&file(d.path(), "deck.pptx", zip)).unwrap();
+        assert_eq!((k.family, k.format), (Family::Slides, "pptx"));
+        assert!(detect(&file(d.path(), "archive.zip", zip)).is_none());
     }
 
     #[test]
@@ -158,6 +273,7 @@ mod tests {
     fn names_are_matched_without_case() {
         assert_eq!(by_name(Path::new("IMG_2041.HEIC")).unwrap().format, "heic");
         assert_eq!(by_name(Path::new("a.JPEG")).unwrap().format, "jpg");
-        assert!(by_name(Path::new("a.docx")).is_none());
+        assert_eq!(by_name(Path::new("Report.DOCX")).unwrap().family, Family::Doc);
+        assert!(by_name(Path::new("a.zip")).is_none());
     }
 }

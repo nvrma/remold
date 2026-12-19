@@ -202,3 +202,109 @@ fn dry_run_makes_nothing() {
     assert_eq!(v[0]["status"], "planned");
     assert_eq!(std::fs::read_dir(p).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count(), 1);
 }
+
+const MD: &str = "# Quarterly report\n\nSales rose **12%**. The table:\n\n| region | sales |\n|---|---|\n| North | 120 |\n| South | 95 |\n\n# Next steps\n\nHire two people.\n";
+
+fn office() -> &'static str {
+    if have("soffice") { "soffice" } else { "libreoffice" }
+}
+
+#[test]
+fn documents_become_pdf_word_and_markdown() {
+    if !need(&[office(), "pandoc"]) {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    std::fs::write(p.join("report.md"), MD).unwrap();
+    // Markdown to PDF goes through pandoc and LibreOffice.
+    let v = one(p, &["report.md", "--to", "pdf"]);
+    let pdf = done(&v);
+    assert!(sum(&pdf).starts_with(b"%PDF"));
+    assert_eq!(v["engine"], "pandoc + LibreOffice");
+    // Markdown to Word, Word back to Markdown: the words survive.
+    let docx = done(&one(p, &["report.md", "--to", "docx"]));
+    assert!(sum(&docx).starts_with(b"PK"));
+    let v = one(p, &["report.docx", "--to", "md", "-o", "back"]);
+    let md = std::fs::read_to_string(done(&v)).unwrap();
+    assert!(md.contains("Quarterly report") && md.contains("North"), "{md}");
+    // Word to PDF, text and an ebook.
+    for (to, head) in [("pdf", &b"%PDF"[..]), ("odt", b"PK"), ("epub", b"PK"), ("rtf", b"{\\rtf")] {
+        let out = done(&one(p, &["report.docx", "--to", to, "-o", "word"]));
+        assert!(sum(&out).starts_with(head), "{to}");
+    }
+    let txt = std::fs::read_to_string(done(&one(p, &["report.docx", "--to", "txt", "-o", "word"]))).unwrap();
+    assert!(txt.contains("Hire two people"), "{txt}");
+    // Asking for a document's own format is refused, not copied.
+    let v = one(p, &["report.docx", "--to", "docx"]);
+    assert_eq!(v["status"], "skipped", "{v}");
+    assert!(p.join("report.md").exists() && p.join("report.docx").exists());
+}
+
+#[test]
+fn sheets_become_workbooks_csv_and_json() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    std::fs::write(p.join("sales.csv"), "region,sales,code\nNorth,120,007\n\"South, East\",95.5,\n").unwrap();
+    std::fs::write(p.join("sales.tsv"), "region\tsales\nNorth\t120\n").unwrap();
+    // CSV and TSV need nothing installed.
+    let v = one(p, &["sales.csv", "--to", "json"]);
+    assert_eq!(v["engine"], "remold");
+    let json: serde_json::Value = serde_json::from_slice(&sum(&done(&v))).unwrap();
+    assert_eq!(json[1]["region"], "South, East");
+    assert_eq!(json[0]["sales"], 120);
+    assert_eq!(json[0]["code"], "007");
+    assert!(json[1]["code"].is_null());
+    let csv = std::fs::read_to_string(done(&one(p, &["sales.tsv", "--to", "csv"]))).unwrap();
+    assert_eq!(csv, "region,sales\nNorth,120\n");
+    if !need(&[office()]) {
+        return;
+    }
+    let xlsx = done(&one(p, &["sales.csv", "--to", "xlsx"]));
+    assert!(sum(&xlsx).starts_with(b"PK"));
+    // The workbook back to JSON and CSV, through LibreOffice.
+    let json: serde_json::Value =
+        serde_json::from_slice(&sum(&done(&one(p, &["sales.xlsx", "--to", "json", "-o", "back"])))).unwrap();
+    assert_eq!(json[0]["region"], "North", "{json}");
+    let v = one(p, &["sales.xlsx", "--to", "csv-sheets", "-o", "back"]);
+    let dir = done(&v);
+    assert!(dir.is_dir() && std::fs::read_dir(&dir).unwrap().count() == 1, "{dir:?}");
+    let pdf = done(&one(p, &["sales.xlsx", "--to", "pdf"]));
+    assert!(sum(&pdf).starts_with(b"%PDF"));
+}
+
+#[test]
+fn slides_become_pdf_and_images() {
+    if !need(&[office(), "pandoc", "gs"]) {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    std::fs::write(p.join("talk.md"), MD).unwrap();
+    sh("pandoc talk.md -o talk.pptx", p);
+    let pdf = done(&one(p, &["talk.pptx", "--preset", "slides-pdf"]));
+    assert!(sum(&pdf).starts_with(b"%PDF"));
+    let v = one(p, &["talk.pptx", "--preset", "slides-images"]);
+    let dir = done(&v);
+    assert_eq!(dir.file_name().unwrap(), "talk-slides");
+    let mut names: Vec<String> =
+        std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert!(names.len() >= 2 && names[0] == "slide-001.png", "{names:?}");
+}
+
+#[test]
+fn pdfs_give_their_text_and_go_grey() {
+    if !need(&["gs", "ffmpeg"]) {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    sh("ffmpeg -v error -f lavfi -i testsrc2=size=1200x900 -frames:v 1 -q:v 2 page.jpg", p);
+    let pdf = done(&one(p, &["page.jpg", "--to", "pdf"]));
+    let v = one(p, &[pdf.to_str().unwrap(), "--preset", "gray-pdf"]);
+    let grey = done(&v);
+    assert!(sum(&grey).starts_with(b"%PDF"));
+    let v = one(p, &[pdf.to_str().unwrap(), "--to", "txt"]);
+    assert_eq!(v["status"], "done", "{v}");
+}

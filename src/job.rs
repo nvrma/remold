@@ -34,12 +34,19 @@ pub struct Job {
 
 impl Job {
     /// Video and PDF work uses every core, so only one runs at a time.
+    /// LibreOffice runs one at a time too: two at once share its settings.
     fn heavy(&self) -> bool {
-        self.recipe.target.is_video() || self.recipe.target == Target::Gif || self.kind.family == Family::Pdf
+        self.recipe.target.is_video()
+            || self.recipe.target == Target::Gif
+            || self.kind.family == Family::Pdf
+            || self.kind.family.is_office()
     }
 
     /// Shrinking, not converting: a bigger result is thrown away.
     pub fn is_compress(&self) -> bool {
+        if self.kind.family.is_office() || self.recipe.gray || self.recipe.target == Target::Txt {
+            return false;
+        }
         self.recipe.target.ext() == self.kind.format
             || self.recipe.fit.is_some()
             || (self.kind.family == Family::Pdf && self.recipe.target == Target::Pdf)
@@ -213,6 +220,8 @@ struct Ctx<'a> {
     stage: String,
     sent: Instant,
     counter: usize,
+    /// Pages a folder of page images should hold, once known.
+    expect_pages: Option<u32>,
 }
 
 fn run(job: &Job, e: &Engines, tx: &Sender<Event>, ctl: &Control) -> Outcome {
@@ -230,6 +239,7 @@ fn run(job: &Job, e: &Engines, tx: &Sender<Event>, ctl: &Control) -> Outcome {
         stage: String::new(),
         sent: Instant::now() - Duration::from_secs(1),
         counter: 0,
+        expect_pages: job.info.pages,
     };
     let result = cx.convert();
     for t in cx.temps.iter().rev() {
@@ -318,7 +328,15 @@ impl Ctx<'_> {
             })
         };
         let stdout = child.stdout.take().expect("piped");
+        let mut said: Vec<String> = Vec::new();
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if step.progress == Progress::None && !line.trim().is_empty() {
+                // LibreOffice says what went wrong here, not on stderr.
+                said.push(line.clone());
+                if said.len() > 40 {
+                    said.remove(0);
+                }
+            }
             match step.progress {
                 Progress::Ffmpeg(total) if total > 0.0 => {
                     // out_time_us in new ffmpeg; out_time_ms is microseconds too.
@@ -341,6 +359,7 @@ impl Ctx<'_> {
         let _ = reader.join();
         let errs = std::mem::take(&mut *err_lines.lock().unwrap());
         let errs: Vec<String> = errs.into_iter().filter(|l| !noise(l)).collect();
+        self.log.extend(said.into_iter().filter(|l| !noise(l)));
         self.log.extend(errs.iter().cloned());
         if self.ctl.cancelled() {
             return Err(Fail::Cancelled);
@@ -386,7 +405,14 @@ impl Ctx<'_> {
             }
             Family::Video | Family::Audio => self.video()?,
             Family::Pdf if t == Target::Pdf => self.pdf()?,
-            Family::Pdf => self.pages()?,
+            Family::Pdf if t == Target::Txt => {
+                self.stage("reading the text", 1.0);
+                let out = self.temp("txt");
+                self.exec(&route::pdf_text(self.e, &job.input, &out))?;
+                (out, None)
+            }
+            Family::Pdf => self.pages(&job.input.clone())?,
+            Family::Doc | Family::Sheet | Family::Slides => self.office()?,
         };
         if self.ctl.cancelled() {
             return Err(Fail::Cancelled);
@@ -638,7 +664,7 @@ impl Ctx<'_> {
             let words = level_words(level);
             self.stage(format!("rewriting at {words}"), 1.0 / n);
             let out = self.temp("pdf");
-            self.exec(&route::pdf(e, level, job.info.pages, &job.input, &out, &r.extra_args))?;
+            self.exec(&route::pdf(e, level, r.gray, job.info.pages, &job.input, &out, &r.extra_args))?;
             // qpdf's lossless pass, kept only when it helps.
             let mut out = out;
             if let Some(q) = e.qpdf.as_ref().map(|_| self.temp("pdf")) {
@@ -667,14 +693,89 @@ impl Ctx<'_> {
         Ok((out, note))
     }
 
-    fn pages(&mut self) -> Result<(PathBuf, Option<String>), Fail> {
+    fn pages(&mut self, pdf: &Path) -> Result<(PathBuf, Option<String>), Fail> {
         let job = self.job;
         let dir = self.temp("d");
         std::fs::create_dir_all(&dir)?;
-        self.stage("drawing the pages", 1.0);
+        let what = if job.kind.family == Family::Slides { "drawing the slides" } else { "drawing the pages" };
+        self.stage(what, self.share);
         let ext = job.recipe.target.ext();
-        self.exec(&route::pages(self.e, ext, job.recipe.quality, job.info.pages, &job.input, &dir))?;
+        let name = if job.kind.family == Family::Slides { "slide" } else { "page" };
+        self.exec(&route::pages(self.e, ext, job.recipe.quality, self.expect_pages, pdf, &dir, name))?;
         Ok((dir, None))
+    }
+
+    // ------------------------------------------------- documents, sheets, slides
+
+    fn office(&mut self) -> Result<(PathBuf, Option<String>), Fail> {
+        let (job, e) = (self.job, self.e);
+        let (hops, _) = route::office_plan(job.kind, job.recipe.target, e).map_err(|m| Fail::Error(m.why))?;
+        let title = job.input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut cur = job.input.clone();
+        let n = hops.len() as f32;
+        for (i, hop) in hops.iter().enumerate() {
+            self.base = i as f32 / n;
+            self.share = 1.0 / n;
+            cur = match *hop {
+                route::Hop::Office { filter, ext, infilter } => {
+                    let word = if filter.starts_with("pdf") { "laying it out" } else { "converting" };
+                    self.stage(format!("{word} with LibreOffice"), 1.0 / n);
+                    let dir = self.temp("d");
+                    std::fs::create_dir_all(&dir)?;
+                    self.exec(&route::office(e, filter, infilter, &cur, &dir))?;
+                    let made: Vec<PathBuf> = std::fs::read_dir(&dir)?
+                        .filter_map(|d| d.ok().map(|d| d.path()))
+                        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)))
+                        .collect();
+                    if made.is_empty() {
+                        let said = self.log.iter().rev().find(|l| l.contains("rror")).cloned();
+                        return Err(Fail::Error(match said {
+                            Some(s) => format!("LibreOffice: {}", s.trim().trim_start_matches("Error: ")),
+                            None => "LibreOffice made nothing from it".into(),
+                        }));
+                    }
+                    if job.recipe.target == Target::CsvSheets {
+                        sheet_names(&dir, &made, &cur);
+                        dir
+                    } else {
+                        made.into_iter().next().expect("one file")
+                    }
+                }
+                route::Hop::Pandoc { from, to, ext } => {
+                    self.stage("converting with pandoc", 1.0 / n);
+                    let out = self.temp(ext);
+                    self.exec(&route::pandoc(e, from, to, &cur, &out, &title))?;
+                    out
+                }
+                route::Hop::Json { tab } => {
+                    self.stage("writing JSON", 1.0 / n);
+                    let text = std::fs::read(&cur).map(|b| String::from_utf8_lossy(&b).into_owned())?;
+                    let rows = crate::table::parse(&text, if tab { '\t' } else { ',' });
+                    let out = self.temp("json");
+                    let json = serde_json::to_string_pretty(&crate::table::to_json(&rows))
+                        .map_err(|e| Fail::Error(e.to_string()))?;
+                    std::fs::write(&out, json + "\n")?;
+                    self.progress(Some(1.0));
+                    out
+                }
+                route::Hop::TsvToCsv => {
+                    self.stage("writing CSV", 1.0 / n);
+                    let text = std::fs::read(&cur).map(|b| String::from_utf8_lossy(&b).into_owned())?;
+                    let out = self.temp("csv");
+                    std::fs::write(&out, crate::table::to_csv(&crate::table::parse(&text, '\t')))?;
+                    out
+                }
+                route::Hop::Pages => {
+                    self.expect_pages = info::pdf_pages(&cur, e);
+                    self.share = 1.0 / n;
+                    self.pages(&cur.clone())?.0
+                }
+            };
+            if self.ctl.cancelled() {
+                return Err(Fail::Cancelled);
+            }
+        }
+        Ok((cur, None))
     }
 
     // ------------------------------------------------------------------ check
@@ -686,7 +787,7 @@ impl Ctx<'_> {
         let bad = |why: &str| Err(Fail::Error(format!("the result didn't check out: {why}")));
         if made.is_dir() {
             let n = std::fs::read_dir(made)?.count() as u32;
-            return match job.info.pages {
+            return match self.expect_pages {
                 _ if n == 0 => bad("no pages came out"),
                 Some(p) if p != n => bad(&format!("{n} pages came out of {p}")),
                 _ => Ok(()),
@@ -699,22 +800,49 @@ impl Ctx<'_> {
         let t = job.recipe.target;
         match t {
             Target::Pdf => {
+                let head = std::fs::read(made).map(|b| b.starts_with(b"%PDF")).unwrap_or(false);
+                if !head {
+                    return bad("it isn't a PDF");
+                }
                 let pages = info::pdf_pages(made, e);
-                let want = if job.kind.family == Family::Pdf { job.info.pages } else { Some(1) };
+                let want = match job.kind.family {
+                    Family::Pdf => job.info.pages,
+                    Family::Image => Some(1),
+                    _ => None,
+                };
                 match (pages, want) {
                     (None, _) if e.qpdf.is_some() || e.gs.is_some() => bad("it doesn't open as a PDF"),
+                    (Some(0), _) => bad("it has no pages"),
                     (Some(p), Some(w)) if p != w => bad(&format!("it has {p} pages, not {w}")),
                     _ => Ok(()),
                 }
             }
+            Target::Docx | Target::Odt | Target::Epub | Target::Xlsx | Target::Ods | Target::Pptx | Target::Odp => {
+                let head = std::fs::read(made).map(|b| b.starts_with(b"PK\x03\x04")).unwrap_or(false);
+                if head { Ok(()) } else { bad(&format!("it isn't a {} file", t.ext().to_uppercase())) }
+            }
+            Target::Rtf => {
+                let head = std::fs::read(made).map(|b| b.starts_with(b"{\\rtf")).unwrap_or(false);
+                if head { Ok(()) } else { bad("it isn't an RTF file") }
+            }
+            Target::Json => {
+                let text = std::fs::read(made)?;
+                match serde_json::from_slice::<serde_json::Value>(&text) {
+                    Ok(_) => Ok(()),
+                    Err(_) => bad("it isn't valid JSON"),
+                }
+            }
+            Target::Txt | Target::Md | Target::Html | Target::Csv | Target::CsvSheets => Ok(()),
             Target::Ico => {
                 let head = std::fs::read(made).unwrap_or_default();
                 if head.starts_with(&[0, 0, 1, 0]) { Ok(()) } else { bad("it isn't an icon") }
             }
-            Target::Webp | Target::Jpg | Target::Png | Target::Avif => match info::image_size(made, e) {
-                Some(_) => Ok(()),
-                None => bad("it doesn't open as an image"),
-            },
+            Target::Webp | Target::Jpg | Target::Png | Target::Avif if job.kind.family == Family::Image => {
+                match info::image_size(made, e) {
+                    Some(_) => Ok(()),
+                    None => bad("it doesn't open as an image"),
+                }
+            }
             _ => {
                 let Some(json) = info::ffprobe(made, e) else { return bad("ffprobe can't read it") };
                 let mut got = Info::default();
@@ -740,6 +868,22 @@ impl Ctx<'_> {
     }
 }
 
+/// LibreOffice names each sheet's CSV `<file>-<sheet>.csv`; inside its own
+/// folder the sheet's name is enough.
+fn sheet_names(dir: &Path, made: &[PathBuf], input: &Path) {
+    let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let prefix = format!("{stem}-");
+    for p in made {
+        let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        if let Some(rest) = name.strip_prefix(&prefix).filter(|r| r.len() > 4) {
+            let to = dir.join(rest);
+            if !to.exists() {
+                let _ = std::fs::rename(p, to);
+            }
+        }
+    }
+}
+
 fn level_words(level: &str) -> &'static str {
     match level {
         "/screen" => "72 dpi",
@@ -755,7 +899,10 @@ fn fill(info: &mut Info, json: &serde_json::Value) {
 
 /// Lines engines print that aren't problems.
 fn noise(l: &str) -> bool {
-    l.contains("VIPS-WARNING") && l.contains("ignoring nclx") || l.trim().is_empty() || l.starts_with("x265 [info]")
+    l.contains("VIPS-WARNING") && l.contains("ignoring nclx")
+        || l.trim().is_empty()
+        || l.starts_with("x265 [info]")
+        || l.contains("failed to launch javaldx")
 }
 
 fn dir_size(d: &Path) -> u64 {

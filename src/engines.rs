@@ -39,6 +39,14 @@ pub struct Engines {
     pub qpdf: Option<Tool>,
     pub oxipng: Option<Tool>,
     pub jpegoptim: Option<Tool>,
+    /// LibreOffice's `soffice`, for documents, sheets and slides.
+    pub office: Option<Tool>,
+    pub pandoc: Option<Tool>,
+    /// pandoc's readers and writers: markdown, docx, epub, ...
+    pub pandoc_in: BTreeSet<String>,
+    pub pandoc_out: BTreeSet<String>,
+    /// poppler's `pdftotext`: the text of a PDF in reading order.
+    pub pdftotext: Option<Tool>,
     /// ffmpeg's encoders: libx264, libx265, libopus, ...
     pub encoders: BTreeSet<String>,
     /// vips operations: jpegsave, webpsave, heifload, ...
@@ -204,6 +212,16 @@ fn package(pm: Pm, tool: &str) -> Option<&'static str> {
         ("qpdf", _) => "qpdf",
         ("oxipng", Pm::Brew | Pm::Pacman | Pm::Apk) => "oxipng",
         ("jpegoptim", _) => "jpegoptim",
+        ("libreoffice", Pm::Brew) => "--cask libreoffice",
+        // The build without a desktop: everything remold needs, a third of the size.
+        ("libreoffice", Pm::Apt) => "libreoffice-nogui",
+        ("libreoffice", Pm::Pacman) => "libreoffice-fresh",
+        ("libreoffice", _) => "libreoffice",
+        ("pandoc", Pm::Pacman) => "pandoc-cli",
+        ("pandoc", _) => "pandoc",
+        ("poppler", Pm::Brew | Pm::Pacman) => "poppler",
+        ("poppler", Pm::Zypper) => "poppler-tools",
+        ("poppler", _) => "poppler-utils",
         _ => return None,
     })
 }
@@ -225,23 +243,91 @@ pub fn install_line(pm: Pm, tools: &[&str]) -> Option<String> {
         Pm::Zypper => "zypper install",
         Pm::Unknown => return None,
     };
-    Some(format!("{sudo}{cmd} {}", pkgs.join(" ")))
+    // A Homebrew cask can't share a line with formulae.
+    let (casks, formulae): (Vec<&str>, Vec<&str>) = pkgs.iter().partition(|p| p.starts_with("--cask"));
+    let mut lines = Vec::new();
+    if !formulae.is_empty() {
+        lines.push(format!("{sudo}{cmd} {}", formulae.join(" ")));
+    }
+    for c in casks {
+        lines.push(format!("{sudo}{cmd} {c}"));
+    }
+    Some(lines.join(" && "))
+}
+
+/// Where LibreOffice lives when it isn't on PATH, as on macOS.
+fn find_office() -> Option<PathBuf> {
+    which("soffice").or_else(|| which("libreoffice")).or_else(|| {
+        [
+            "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+            "/opt/libreoffice/program/soffice",
+            "/usr/lib/libreoffice/program/soffice",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    })
+}
+
+/// The folder LibreOffice keeps its settings in while remold runs it. One per
+/// remold, so it never trips over a LibreOffice you have open, and removed
+/// when remold ends.
+pub fn office_profile() -> PathBuf {
+    std::env::temp_dir().join(format!("remold-office-{}", std::process::id()))
+}
+
+/// Remove what remold kept for itself while it ran.
+pub fn cleanup() {
+    let _ = std::fs::remove_dir_all(office_profile());
+}
+
+fn word_list(text: &str) -> BTreeSet<String> {
+    text.split_whitespace().map(str::to_string).collect()
 }
 
 impl Engines {
     pub fn detect() -> Self {
-        let mut e = Engines {
-            ffmpeg: tool("ffmpeg", &["-hide_banner", "-version"]),
-            ffprobe: tool("ffprobe", &["-hide_banner", "-version"]),
-            vips: tool("vips", &["--version"]),
-            vipsheader: which("vipsheader"),
-            gs: tool("gs", &["--version"]),
-            qpdf: tool("qpdf", &["--version"]),
-            oxipng: tool("oxipng", &["--version"]),
-            jpegoptim: tool("jpegoptim", &["--version"]),
-            pm: Some(package_manager()),
-            ..Default::default()
-        };
+        // Each tool is asked in its own thread: LibreOffice alone takes a
+        // third of a second to say its version.
+        let (mut e, office, pandoc) = std::thread::scope(|sc| {
+            let office = sc.spawn(|| {
+                let path = find_office()?;
+                let text = output(&path, &["--version"]).unwrap_or_default();
+                let line = text.lines().find(|l| l.contains("LibreOffice")).unwrap_or("");
+                Some(Tool { version: version_in(line), path })
+            });
+            let pandoc = sc.spawn(|| {
+                let t = tool("pandoc", &["--version"])?;
+                let r = output(&t.path, &["--list-input-formats"]).map(|s| word_list(&s)).unwrap_or_default();
+                let w = output(&t.path, &["--list-output-formats"]).map(|s| word_list(&s)).unwrap_or_default();
+                Some((t, r, w))
+            });
+            let ff = sc.spawn(|| tool("ffmpeg", &["-hide_banner", "-version"]));
+            let fp = sc.spawn(|| tool("ffprobe", &["-hide_banner", "-version"]));
+            let vips = sc.spawn(|| tool("vips", &["--version"]));
+            let gs = sc.spawn(|| tool("gs", &["--version"]));
+            let qpdf = sc.spawn(|| tool("qpdf", &["--version"]));
+            let e = Engines {
+                vipsheader: which("vipsheader"),
+                oxipng: tool("oxipng", &["--version"]),
+                jpegoptim: tool("jpegoptim", &["--version"]),
+                pdftotext: tool("pdftotext", &["-v"]),
+                pm: Some(package_manager()),
+                ffmpeg: ff.join().unwrap_or(None),
+                ffprobe: fp.join().unwrap_or(None),
+                vips: vips.join().unwrap_or(None),
+                gs: gs.join().unwrap_or(None),
+                qpdf: qpdf.join().unwrap_or(None),
+                ..Default::default()
+            };
+            (e, office.join().unwrap_or(None), pandoc.join().unwrap_or(None))
+        });
+        e.office = office;
+        if let Some((t, r, w)) = pandoc {
+            e.pandoc = Some(t);
+            e.pandoc_in = r;
+            e.pandoc_out = w;
+        }
         // `ffmpeg -version` starts "ffmpeg version 6.1.1-3ubuntu5".
         if let Some(t) = e.ffmpeg.as_mut()
             && let Some(text) = output(&t.path, &["-hide_banner", "-encoders"])
@@ -413,6 +499,7 @@ impl Engines {
                 Cap { what: "WebM", ok: self.has_encoder("libvpx-vp9") },
                 Cap { what: "MP3", ok: self.has_encoder("libmp3lame") },
                 Cap { what: "Opus", ok: self.has_encoder("libopus") },
+                Cap { what: "FLAC", ok: self.has_encoder("flac") },
             ],
             note: if ff { "video, audio and GIFs".into() } else { "needs ffmpeg (with ffprobe)".into() },
             install: if ff { None } else { self.install(&["ffmpeg"]) },
@@ -424,13 +511,52 @@ impl Engines {
             engine: if self.gs.is_some() { "Ghostscript" } else { "" },
             version: v(&self.gs),
             ok: self.gs.is_some(),
-            caps: vec![Cap { what: "qpdf", ok: self.qpdf.is_some() }],
+            caps: vec![
+                Cap { what: "qpdf", ok: self.qpdf.is_some() },
+                Cap { what: "text in reading order (pdftotext)", ok: self.pdftotext.is_some() },
+            ],
             note: if self.gs.is_some() {
                 "smaller PDFs, pages to images, images to PDF".into()
             } else {
                 "needs Ghostscript".into()
             },
             install: self.install(&if self.gs.is_some() { vec![] } else { vec!["ghostscript", "qpdf"] }),
+        });
+
+        // Documents, sheets and slides.
+        let lo = self.office.is_some();
+        let md = self.pandoc.is_some();
+        let mut want = Vec::new();
+        if !lo {
+            want.push("libreoffice");
+        }
+        if !md {
+            want.push("pandoc");
+        }
+        rows.push(Report {
+            family: "Docs & sheets",
+            engine: if lo {
+                "LibreOffice"
+            } else if md {
+                "pandoc"
+            } else {
+                ""
+            },
+            version: if lo { v(&self.office) } else { v(&self.pandoc) },
+            ok: lo,
+            caps: vec![
+                Cap { what: "Word & PDF", ok: lo },
+                Cap { what: "Excel & CSV", ok: lo },
+                Cap { what: "slides", ok: lo },
+                Cap { what: "Markdown & EPUB (pandoc)", ok: md },
+            ],
+            note: match (lo, md) {
+                (true, true) => "Word, Excel, PowerPoint, Markdown and more".into(),
+                (true, false) => "Word, Excel and PowerPoint; pandoc adds Markdown".into(),
+                (false, true) => "Markdown and HTML only until LibreOffice is installed".into(),
+                (false, false) => "needs LibreOffice (and pandoc for Markdown)".into(),
+            },
+            install: self.install(&want),
         });
 
         // Extras.
@@ -472,6 +598,12 @@ impl Engines {
         if self.qpdf.is_none() {
             want.push("qpdf");
         }
+        if self.pandoc.is_none() {
+            want.push("pandoc");
+        }
+        if self.office.is_none() {
+            want.push("libreoffice");
+        }
         self.install(&want)
     }
 
@@ -481,7 +613,18 @@ impl Engines {
             Family::Image => self.vips.is_some() || self.magick.is_some() || self.ffmpeg.is_some(),
             Family::Video | Family::Audio => self.ffmpeg.is_some() && self.ffprobe.is_some(),
             Family::Pdf => self.gs.is_some(),
+            Family::Doc => self.office.is_some() || self.pandoc.is_some(),
+            Family::Sheet | Family::Slides => self.office.is_some(),
         }
+    }
+
+    /// pandoc reads this format.
+    pub fn pandoc_reads(&self, reader: &str) -> bool {
+        self.pandoc.is_some() && self.pandoc_in.contains(reader)
+    }
+
+    pub fn pandoc_writes(&self, writer: &str) -> bool {
+        self.pandoc.is_some() && self.pandoc_out.contains(writer)
     }
 }
 
@@ -564,6 +707,14 @@ pub mod tests {
             im_write: ["JPEG", "PNG", "WEBP", "ICO"].iter().map(|s| s.to_string()).collect(),
             pm: Some(Pm::Apt),
             identify: None,
+            office: t("soffice"),
+            pandoc: t("pandoc"),
+            pandoc_in: ["markdown", "html", "docx", "odt", "epub", "rtf"].iter().map(|s| s.to_string()).collect(),
+            pandoc_out: ["markdown", "gfm", "html", "docx", "odt", "epub", "rtf", "plain"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            pdftotext: t("pdftotext"),
         }
     }
 
@@ -604,12 +755,21 @@ pub mod tests {
         assert_eq!(install_line(Pm::Brew, &["vips"]).unwrap(), "brew install vips");
         assert!(install_line(Pm::Dnf, &["ffmpeg"]).unwrap().ends_with("dnf install ffmpeg-free"));
         assert!(install_line(Pm::Unknown, &["ffmpeg"]).is_none());
+        assert_eq!(
+            install_line(Pm::Brew, &["pandoc", "libreoffice"]).unwrap(),
+            "brew install pandoc && brew install --cask libreoffice"
+        );
+        assert!(install_line(Pm::Apt, &["libreoffice"]).unwrap().ends_with("apt install libreoffice-nogui"));
     }
 
     #[test]
     fn doctor_says_what_each_family_needs() {
         let mut e = full();
-        assert!(e.report().iter().take(3).all(|r| r.ok));
+        assert!(e.report().iter().take(4).all(|r| r.ok));
+        e.office = None;
+        let docs = e.report().into_iter().find(|r| r.family == "Docs & sheets").unwrap();
+        assert!(!docs.ok && docs.install.unwrap().contains("libreoffice"));
+        assert!(e.ready(Family::Doc) && !e.ready(Family::Sheet), "pandoc still does Markdown");
         e.gs = None;
         let pdf = e.report().into_iter().find(|r| r.family == "PDF").unwrap();
         assert!(!pdf.ok && pdf.install.unwrap().contains("ghostscript"));

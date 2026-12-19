@@ -22,6 +22,14 @@ pub struct Info {
     pub duration: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pages: Option<u32>,
+    /// Words in a text document.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<u64>,
+    /// Rows and columns of a CSV or TSV.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cols: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_codec: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,8 +53,32 @@ impl Info {
         if let Some(p) = self.pages {
             parts.push(format!("{p} page{}", if p == 1 { "" } else { "s" }));
         }
+        if let Some(w) = self.words {
+            parts.push(format!("{} word{}", thousands(w), if w == 1 { "" } else { "s" }));
+        }
+        if let (Some(r), Some(c)) = (self.rows, self.cols) {
+            parts.push(format!(
+                "{} row{} × {c} column{}",
+                thousands(r),
+                if r == 1 { "" } else { "s" },
+                if c == 1 { "" } else { "s" }
+            ));
+        }
         parts.join(" · ")
     }
+}
+
+/// `12,480`.
+pub fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// `2:14`, `1:02:09`, `0:07`.
@@ -77,6 +109,22 @@ pub fn probe(path: &Path, kind: Kind, e: &Engines) -> Info {
             }
         }
         Family::Pdf => info.pages = pdf_pages(path, e),
+        Family::Doc | Family::Sheet
+            if matches!(kind.format, "md" | "txt" | "csv" | "tsv") && info.size < 64_000_000 =>
+        {
+            if let Some(text) = std::fs::read(path).ok().map(|b| String::from_utf8_lossy(&b).into_owned()) {
+                match kind.format {
+                    "md" | "txt" => info.words = Some(text.split_whitespace().count() as u64),
+                    "csv" | "tsv" => {
+                        let (r, c) = crate::table::shape(&text, if kind.format == "tsv" { '\t' } else { ',' });
+                        info.rows = Some(r);
+                        info.cols = Some(c);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
     }
     info
 }

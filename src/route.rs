@@ -137,6 +137,15 @@ pub fn check(kind: Kind, r: &Recipe, e: &Engines, input: &Path) -> Result<&'stat
             }
             Ok("ffmpeg")
         }
+        Family::Pdf if t == Target::Txt => {
+            if e.pdftotext.is_some() {
+                Ok("pdftotext")
+            } else if e.gs.is_some() {
+                Ok("Ghostscript")
+            } else {
+                Err(need("the text of a PDF needs pdftotext or Ghostscript", &["poppler"]))
+            }
+        }
         Family::Pdf => {
             if e.gs.is_none() {
                 Err(need("PDFs need Ghostscript", &["ghostscript"]))
@@ -144,7 +153,291 @@ pub fn check(kind: Kind, r: &Recipe, e: &Engines, input: &Path) -> Result<&'stat
                 Ok("Ghostscript")
             }
         }
+        Family::Doc | Family::Sheet | Family::Slides => office_plan(kind, t, e).map(|(_, name)| name),
     }
+}
+
+// ---------------------------------------------------- documents, sheets, slides
+
+/// One step of turning a document, sheet or deck into something else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hop {
+    /// LibreOffice's `--convert-to`: the filter, the extension it writes, and
+    /// how to read the input when the name alone doesn't say (CSV, TSV).
+    Office { filter: &'static str, ext: &'static str, infilter: Option<&'static str> },
+    /// pandoc from one format to another.
+    Pandoc { from: &'static str, to: &'static str, ext: &'static str },
+    /// CSV or TSV rows to JSON records, in remold itself.
+    Json { tab: bool },
+    /// Tabs to commas, in remold itself.
+    TsvToCsv,
+    /// The PDF from the step before, as one image per page.
+    Pages,
+}
+
+/// pandoc's reader for a format, when remold sends that format to pandoc.
+fn pandoc_reader(format: &str) -> Option<&'static str> {
+    Some(match format {
+        "md" => "markdown",
+        "html" => "html",
+        "docx" => "docx",
+        "odt" => "odt",
+        "epub" => "epub",
+        "rtf" => "rtf",
+        _ => return None,
+    })
+}
+
+/// pandoc's writer for a target, and the extension.
+fn pandoc_writer(t: Target) -> Option<(&'static str, &'static str)> {
+    Some(match t {
+        Target::Md => ("gfm", "md"),
+        Target::Html => ("html", "html"),
+        Target::Docx => ("docx", "docx"),
+        Target::Odt => ("odt", "odt"),
+        Target::Rtf => ("rtf", "rtf"),
+        Target::Epub => ("epub", "epub"),
+        Target::Txt => ("plain", "txt"),
+        _ => return None,
+    })
+}
+
+/// LibreOffice's export filter for a target from this family.
+fn office_filter(f: Family, t: Target) -> Option<(&'static str, &'static str)> {
+    const CSV: &str = "csv:Text - txt - csv (StarCalc):44,34,UTF8,1,,0,false,true,false,false,false";
+    const CSV_ALL: &str = "csv:Text - txt - csv (StarCalc):44,34,UTF8,1,,0,false,true,false,false,false,-1";
+    Some(match (f, t) {
+        (_, Target::Pdf) => ("pdf", "pdf"),
+        (Family::Doc, Target::Docx) => ("docx:MS Word 2007 XML", "docx"),
+        (Family::Doc, Target::Odt) => ("odt", "odt"),
+        (Family::Doc, Target::Rtf) => ("rtf", "rtf"),
+        (Family::Doc, Target::Txt) => ("txt:Text (encoded):UTF8", "txt"),
+        (Family::Doc, Target::Html) => ("html:XHTML Writer File:UTF8", "html"),
+        (Family::Doc, Target::Epub) => ("epub", "epub"),
+        (Family::Sheet, Target::Xlsx) => ("xlsx:Calc MS Excel 2007 XML", "xlsx"),
+        (Family::Sheet, Target::Ods) => ("ods", "ods"),
+        (Family::Sheet, Target::Csv | Target::Json) => (CSV, "csv"),
+        (Family::Sheet, Target::CsvSheets) => (CSV_ALL, "csv"),
+        (Family::Sheet, Target::Html) => ("html:HTML (StarCalc)", "html"),
+        (Family::Slides, Target::Pptx) => ("pptx:Impress MS PowerPoint 2007 XML", "pptx"),
+        (Family::Slides, Target::Odp) => ("odp", "odp"),
+        _ => return None,
+    })
+}
+
+/// How LibreOffice should read a text table.
+fn office_infilter(format: &str) -> Option<&'static str> {
+    match format {
+        "csv" => Some("CSV:44,34,UTF8"),
+        "tsv" => Some("CSV:9,34,UTF8"),
+        "txt" => Some("Text (encoded):UTF8"),
+        _ => None,
+    }
+}
+
+fn office_reads(format: &str) -> bool {
+    matches!(
+        format,
+        "doc"
+            | "docx"
+            | "odt"
+            | "rtf"
+            | "html"
+            | "txt"
+            | "xlsx"
+            | "xls"
+            | "ods"
+            | "csv"
+            | "tsv"
+            | "pptx"
+            | "ppt"
+            | "odp"
+    )
+}
+
+/// The steps that turn a document, sheet or deck into `t`, and the
+/// engines that run them, or what's missing.
+pub fn office_plan(kind: Kind, t: Target, e: &Engines) -> Result<(Vec<Hop>, &'static str), Missing> {
+    let from = kind.format;
+    let need = |why: String, tools: &[&str]| Missing { why, install: e.install(tools) };
+    if kind.family.is_office() && t.same_as(from) {
+        return Err(Missing { why: format!("it's already {}", from.to_uppercase()), install: None });
+    }
+    if !Target::for_family(kind.family).contains(&t) {
+        return Err(Missing { why: format!("{} can't become {}", kind.family.plural(), t.name()), install: None });
+    }
+    let lo = e.office.is_some();
+    let office = |f: Family, t: Target| {
+        office_filter(f, t).map(|(filter, ext)| Hop::Office { filter, ext, infilter: office_infilter(from) })
+    };
+    let pandoc_direct = || {
+        let r = pandoc_reader(from)?;
+        let (w, ext) = pandoc_writer(t)?;
+        (e.pandoc_reads(r) && e.pandoc_writes(w)).then_some(Hop::Pandoc { from: r, to: w, ext })
+    };
+    let fam = kind.family.plural();
+    match kind.family {
+        Family::Doc => {
+            // pandoc is best at Markdown, EPUB and web pages, and at writing
+            // Markdown and EPUB; LibreOffice at laying out and at Word.
+            let pandoc_first = matches!(from, "md" | "epub")
+                || (from == "html" && t != Target::Pdf)
+                || matches!(t, Target::Md | Target::Epub);
+            if pandoc_first && let Some(h) = pandoc_direct() {
+                return Ok((vec![h], "pandoc"));
+            }
+            if t == Target::Pdf && matches!(from, "md" | "epub") {
+                // pandoc makes a Word file, LibreOffice prints it.
+                return match (pandoc_reader(from).filter(|r| e.pandoc_reads(r)), lo) {
+                    (Some(r), true) if e.pandoc_writes("docx") => Ok((
+                        vec![Hop::Pandoc { from: r, to: "docx", ext: "docx" }, office(Family::Doc, t).expect("pdf")],
+                        "pandoc + LibreOffice",
+                    )),
+                    _ => Err(need(
+                        format!("{} to PDF needs pandoc and LibreOffice", from.to_uppercase()),
+                        &[if lo { "pandoc" } else { "libreoffice" }, "pandoc"][..if lo { 1 } else { 2 }],
+                    )),
+                };
+            }
+            if lo
+                && office_reads(from)
+                && let Some(h) = office(Family::Doc, t)
+            {
+                return Ok((vec![h], "LibreOffice"));
+            }
+            if let Some(h) = pandoc_direct() {
+                return Ok((vec![h], "pandoc"));
+            }
+            // Old Word files and the like to Markdown: LibreOffice to DOCX first.
+            if lo
+                && office_reads(from)
+                && let Some((w, ext)) = pandoc_writer(t)
+                && e.pandoc_reads("docx")
+                && e.pandoc_writes(w)
+            {
+                return Ok((
+                    vec![office(Family::Doc, Target::Docx).expect("docx"), Hop::Pandoc { from: "docx", to: w, ext }],
+                    "LibreOffice + pandoc",
+                ));
+            }
+            if matches!(t, Target::Md | Target::Epub) && e.pandoc.is_none() {
+                return Err(need(format!("{} needs pandoc", t.name()), &["pandoc"]));
+            }
+            Err(need(format!("{} need LibreOffice", fam_title(from, kind.family)), &["libreoffice"]))
+        }
+        Family::Sheet => {
+            if t == Target::Json && matches!(from, "csv" | "tsv") {
+                return Ok((vec![Hop::Json { tab: from == "tsv" }], "remold"));
+            }
+            if t == Target::Csv && from == "tsv" {
+                return Ok((vec![Hop::TsvToCsv], "remold"));
+            }
+            if !lo {
+                return Err(need(format!("{} need LibreOffice", fam_title(from, kind.family)), &["libreoffice"]));
+            }
+            let first = office(Family::Sheet, t).expect("every sheet target has a filter");
+            if t == Target::Json {
+                return Ok((vec![first, Hop::Json { tab: false }], "LibreOffice"));
+            }
+            Ok((vec![first], "LibreOffice"))
+        }
+        Family::Slides => {
+            if !lo {
+                return Err(need(format!("{fam} need LibreOffice"), &["libreoffice"]));
+            }
+            if matches!(t, Target::Png | Target::Jpg) {
+                if e.gs.is_none() {
+                    return Err(need("slides as images need Ghostscript".into(), &["ghostscript"]));
+                }
+                return Ok((
+                    vec![office(Family::Slides, Target::Pdf).expect("pdf"), Hop::Pages],
+                    "LibreOffice + Ghostscript",
+                ));
+            }
+            Ok((vec![office(Family::Slides, t).expect("every slides target has a filter")], "LibreOffice"))
+        }
+        _ => Err(Missing { why: "not a document".into(), install: None }),
+    }
+}
+
+/// `Word files`, `Excel files`, `CSV files`: what the person calls them.
+fn fam_title(format: &str, f: Family) -> String {
+    match format {
+        "doc" | "docx" => "Word files".into(),
+        "xls" | "xlsx" => "Excel files".into(),
+        "ppt" | "pptx" => "PowerPoint files".into(),
+        "odt" | "ods" | "odp" => "OpenDocument files".into(),
+        "csv" | "tsv" | "txt" | "rtf" | "html" | "md" => format!("{} files", format.to_uppercase()),
+        _ => f.plural().into(),
+    }
+}
+
+/// A path as a `file://` URL, as LibreOffice wants its settings folder.
+pub fn file_url(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let mut out = String::from("file://");
+    if !s.starts_with('/') {
+        out.push('/');
+    }
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~:".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// LibreOffice, with no window and its own settings, converting `input`
+/// into `outdir`.
+pub fn office(e: &Engines, filter: &str, infilter: Option<&str>, input: &Path, outdir: &Path) -> Step {
+    let lo = &e.office.as_ref().expect("LibreOffice").path;
+    let mut s = Step::new(lo, Progress::None)
+        .arg(format!("-env:UserInstallation={}", file_url(&crate::engines::office_profile())))
+        .args(["--headless", "--invisible", "--norestore", "--nolockcheck", "--nodefault", "--nologo"]);
+    if let Some(i) = infilter {
+        s = s.arg(format!("--infilter={i}"));
+    }
+    s.arg("--convert-to").arg(filter).arg("--outdir").arg(outdir).arg(input)
+}
+
+/// pandoc, kept from reading anything but the input.
+pub fn pandoc(e: &Engines, from: &str, to: &str, input: &Path, out: &Path, title: &str) -> Step {
+    let p = e.pandoc.as_ref().expect("pandoc");
+    let mut s = Step::new(&p.path, Progress::None).args(["-f", from, "-t", to]);
+    // Sandboxed, pandoc reads nothing but the input. Writers that need
+    // pandoc's own data files (Word, EPUB, a full web page) can't be, in
+    // some versions, but they don't read other files either.
+    if version_at_least(&p.version, 2, 15) && matches!(to, "gfm" | "plain" | "rtf" | "markdown") {
+        s = s.arg("--sandbox");
+    }
+    match to {
+        "html" => s = s.arg("--standalone").arg("--metadata").arg(format!("pagetitle={title}")),
+        "epub" => s = s.arg("--metadata").arg(format!("title={title}")),
+        "gfm" | "plain" => s = s.arg("--wrap=none"),
+        _ => {}
+    }
+    s.arg("-o").arg(out).arg(input)
+}
+
+fn version_at_least(v: &str, major: u32, minor: u32) -> bool {
+    let mut it = v.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    let (a, b) = (it.next().unwrap_or(0), it.next().unwrap_or(0));
+    (a, b) >= (major, minor)
+}
+
+/// The text of a PDF: pdftotext keeps the reading order; Ghostscript's
+/// text device is the fallback.
+pub fn pdf_text(e: &Engines, input: &Path, out: &Path) -> Step {
+    if let Some(p) = &e.pdftotext {
+        return Step::new(&p.path, Progress::None).args(["-enc", "UTF-8", "-q"]).arg(input).arg(out);
+    }
+    let gs = &e.gs.as_ref().expect("gs").path;
+    Step::new(gs, Progress::None)
+        .args(["-q", "-dNOPAUSE", "-dBATCH", "-dSAFER", "-sDEVICE=txtwrite"])
+        .arg(gs_out(out))
+        .arg(input)
 }
 
 // ------------------------------------------------------------------ images
@@ -438,9 +731,17 @@ pub fn audio(e: &Engines, info: &Info, r: &Recipe, kbps: u32, input: &Path, out:
 // --------------------------------------------------------------------- PDF
 
 /// Rewrite a PDF with Ghostscript at one of its quality levels.
-pub fn pdf(e: &Engines, level: &str, pages: Option<u32>, input: &Path, out: &Path, extra: &[String]) -> Step {
+pub fn pdf(
+    e: &Engines,
+    level: &str,
+    gray: bool,
+    pages: Option<u32>,
+    input: &Path,
+    out: &Path,
+    extra: &[String],
+) -> Step {
     let gs = &e.gs.as_ref().expect("gs").path;
-    Step::new(gs, pages.map(Progress::Pages).unwrap_or(Progress::None))
+    let mut s = Step::new(gs, pages.map(Progress::Pages).unwrap_or(Progress::None))
         .args([
             "-dNOPAUSE",
             "-dBATCH",
@@ -449,10 +750,11 @@ pub fn pdf(e: &Engines, level: &str, pages: Option<u32>, input: &Path, out: &Pat
             "-dCompatibilityLevel=1.5",
             "-dDetectDuplicateImages=true",
         ])
-        .arg(format!("-dPDFSETTINGS={level}"))
-        .args(extra)
-        .arg(gs_out(out))
-        .arg(input)
+        .arg(format!("-dPDFSETTINGS={level}"));
+    if gray {
+        s = s.args(["-sColorConversionStrategy=Gray", "-dProcessColorModel=/DeviceGray", "-dOverrideICC"]);
+    }
+    s.args(extra).arg(gs_out(out)).arg(input)
 }
 
 /// qpdf's lossless pass: object streams and better compression.
@@ -466,8 +768,8 @@ pub fn qpdf(e: &Engines, input: &Path, out: &Path) -> Option<Step> {
     )
 }
 
-/// Every page as an image in `dir`: page-001.png and on.
-pub fn pages(e: &Engines, ext: &str, q: u8, pages: Option<u32>, input: &Path, dir: &Path) -> Step {
+/// Every page as an image in `dir`: page-001.png (or slide-001.png) and on.
+pub fn pages(e: &Engines, ext: &str, q: u8, pages: Option<u32>, input: &Path, dir: &Path, name: &str) -> Step {
     let gs = &e.gs.as_ref().expect("gs").path;
     let device = if ext == "jpg" { "-sDEVICE=jpeg" } else { "-sDEVICE=png16m" };
     let mut s = Step::new(gs, pages.map(Progress::Pages).unwrap_or(Progress::None)).args([
@@ -484,7 +786,7 @@ pub fn pages(e: &Engines, ext: &str, q: u8, pages: Option<u32>, input: &Path, di
     }
     let mut out = OsString::from("-sOutputFile=");
     out.push(dir.to_string_lossy().replace('%', "%%"));
-    out.push(format!("/page-%03d.{ext}"));
+    out.push(format!("/{name}-%03d.{ext}"));
     s.arg(out).arg(input)
 }
 
@@ -606,10 +908,10 @@ mod tests {
     #[test]
     fn pdf_commands_escape_percent_signs() {
         let e = full();
-        let s = pdf(&e, "/ebook", Some(3), Path::new("/a.pdf"), Path::new("/100%/o.pdf"), &[]);
+        let s = pdf(&e, "/ebook", false, Some(3), Path::new("/a.pdf"), Path::new("/100%/o.pdf"), &[]);
         assert!(line(&s).contains(" -sOutputFile=/100%%/o.pdf /a.pdf"), "{}", line(&s));
         assert_eq!(s.progress, Progress::Pages(3));
-        let s = pages(&e, "png", 80, None, Path::new("/a.pdf"), Path::new("/t/d"));
+        let s = pages(&e, "png", 80, None, Path::new("/a.pdf"), Path::new("/t/d"), "page");
         assert!(line(&s).contains("-sOutputFile=/t/d/page-%03d.png"), "{}", line(&s));
     }
 
@@ -634,6 +936,58 @@ mod tests {
         e.magick = None;
         let m = check(k, &preset("web-image").recipe(k), &e, Path::new("/a.heic")).unwrap_err();
         assert!(m.why.contains("HEIC"), "{}", m.why);
+    }
+
+    #[test]
+    fn documents_go_to_the_engine_that_does_them_best() {
+        let e = full();
+        let doc = |f: &'static str| Kind { family: Family::Doc, format: f };
+        let (hops, name) = office_plan(doc("docx"), Target::Pdf, &e).unwrap();
+        assert_eq!(name, "LibreOffice");
+        assert!(matches!(hops[..], [Hop::Office { filter: "pdf", .. }]));
+        let (hops, name) = office_plan(doc("md"), Target::Pdf, &e).unwrap();
+        assert_eq!(name, "pandoc + LibreOffice");
+        assert!(matches!(hops[..], [Hop::Pandoc { to: "docx", .. }, Hop::Office { .. }]));
+        let (hops, _) = office_plan(doc("docx"), Target::Md, &e).unwrap();
+        assert!(matches!(hops[..], [Hop::Pandoc { from: "docx", to: "gfm", .. }]));
+        let (hops, name) = office_plan(doc("doc"), Target::Md, &e).unwrap();
+        assert_eq!(name, "LibreOffice + pandoc", "{hops:?}");
+        assert!(office_plan(doc("docx"), Target::Docx, &e).unwrap_err().why.contains("already DOCX"));
+        let mut e2 = full();
+        e2.office = None;
+        let m = office_plan(doc("docx"), Target::Pdf, &e2).unwrap_err();
+        assert!(m.why.contains("Word files need LibreOffice") && m.install.unwrap().contains("libreoffice-nogui"));
+        assert!(office_plan(doc("md"), Target::Html, &e2).is_ok(), "pandoc alone does Markdown to HTML");
+    }
+
+    #[test]
+    fn sheets_and_slides_take_the_right_route() {
+        let mut e = full();
+        let csv = Kind { family: Family::Sheet, format: "csv" };
+        assert_eq!(office_plan(csv, Target::Json, &e).unwrap(), (vec![Hop::Json { tab: false }], "remold"));
+        let (hops, _) = office_plan(csv, Target::Xlsx, &e).unwrap();
+        assert!(matches!(hops[..], [Hop::Office { infilter: Some("CSV:44,34,UTF8"), ext: "xlsx", .. }]));
+        let x = Kind { family: Family::Sheet, format: "xlsx" };
+        let (hops, _) = office_plan(x, Target::Json, &e).unwrap();
+        assert!(matches!(hops[..], [Hop::Office { ext: "csv", .. }, Hop::Json { .. }]));
+        let deck = Kind { family: Family::Slides, format: "pptx" };
+        let (hops, _) = office_plan(deck, Target::Png, &e).unwrap();
+        assert_eq!(hops.len(), 2);
+        e.office = None;
+        assert!(office_plan(csv, Target::Json, &e).is_ok(), "CSV to JSON needs nothing");
+        assert!(office_plan(x, Target::Pdf, &e).unwrap_err().why.contains("Excel files need LibreOffice"));
+    }
+
+    #[test]
+    fn libreoffice_runs_with_its_own_settings_folder() {
+        let e = full();
+        let l = line(&office(&e, "pdf", None, Path::new("/d/My CV.docx"), Path::new("/t/o")));
+        assert!(l.contains("-env:UserInstallation=file:///"), "{l}");
+        assert!(l.ends_with("--headless --invisible --norestore --nolockcheck --nodefault --nologo --convert-to pdf --outdir /t/o '/d/My CV.docx'"), "{l}");
+        assert_eq!(file_url(Path::new("/tmp/a b")), "file:///tmp/a%20b");
+        assert_eq!(file_url(Path::new("C:\\Users\\n")), "file:///C:/Users/n");
+        let l = line(&pandoc(&e, "markdown", "html", Path::new("/a.md"), Path::new("/o.html"), "a"));
+        assert!(l.contains("--standalone --metadata pagetitle=a"), "{l}");
     }
 
     #[test]

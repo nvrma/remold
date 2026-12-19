@@ -246,7 +246,7 @@ mod tests {
     fn a_folder_lists_what_can_be_converted() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path();
-        for f in ["b.jpg", "a.pdf", "notes.txt", ".hidden.png"] {
+        for f in ["b.jpg", "a.pdf", "notes.log", ".hidden.png"] {
             std::fs::write(p.join(f), b"x").unwrap();
         }
         std::fs::create_dir(p.join("raw")).unwrap();

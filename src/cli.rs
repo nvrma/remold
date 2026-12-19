@@ -152,14 +152,20 @@ pub fn recipe_for(kind: Kind, a: &Args, presets: &[Preset]) -> Result<Recipe, St
         }
         p.recipe(kind)
     } else if let Some(t) = a.to {
-        if !Target::for_family(kind.family).contains(&t) {
+        if kind.family.is_office() && t.same_as(kind.format) {
+            return Err(format!("it's already {}", kind.format.to_uppercase()));
+        }
+        if !Target::for_kind(kind).contains(&t) {
             return Err(format!("{} can't become {}", kind.family.plural(), t.name()));
         }
         Recipe::custom(t, kind.family)
     } else if a.max_size.is_some() {
+        if kind.family.is_office() {
+            return Err(format!("{} can't be fit under a size; try --to pdf", kind.family.plural()));
+        }
         presets.iter().find(|p| p.id == "fit-25mb").expect("built in").recipe(kind)
     } else {
-        let id = preset::default_for(kind.family);
+        let id = preset::default_for(kind);
         presets.iter().find(|p| p.id == id).expect("built in").recipe(kind)
     };
     if let Some(q) = a.quality {
@@ -537,7 +543,7 @@ mod tests {
         assert_eq!(a.to, Some(Target::Webp));
         assert_eq!(a.quality, Some(70));
         assert_eq!(a.max_size, Some(10_000_000));
-        assert!(parse(&s(&["--to", "docx"])).is_err());
+        assert!(parse(&s(&["--to", "zip"])).is_err());
         assert!(parse(&s(&["--quality", "101"])).is_err());
         assert!(parse(&s(&["--frobnicate"])).is_err());
     }
@@ -565,7 +571,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path();
         std::fs::write(p.join("a.pdf"), b"%PDF-1.4\n").unwrap();
-        std::fs::write(p.join("notes.txt"), b"hi").unwrap();
+        std::fs::write(p.join("notes.log"), b"hi").unwrap();
         std::fs::create_dir_all(p.join("remolded")).unwrap();
         std::fs::write(p.join("remolded/a-min.pdf"), b"%PDF-1.4\n").unwrap();
         std::fs::create_dir_all(p.join("sub")).unwrap();
@@ -574,7 +580,7 @@ mod tests {
         assert_eq!(got.len(), 1);
         let (got, _) = expand(&[p.to_path_buf()], true);
         assert_eq!(got.len(), 2, "{got:?}");
-        let (_, skipped) = expand(&[p.join("notes.txt"), p.join("gone.png")], false);
+        let (_, skipped) = expand(&[p.join("notes.log"), p.join("gone.png")], false);
         assert_eq!(skipped.len(), 2);
     }
 

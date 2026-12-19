@@ -9,6 +9,7 @@ mod onboarding;
 mod preset;
 mod route;
 mod settings;
+mod table;
 mod theme;
 mod ui;
 
@@ -92,9 +93,13 @@ fn main() {
             eprintln!("remold: name the files to convert");
             std::process::exit(2);
         }
-        std::process::exit(cli::run(a));
+        let code = cli::run(a);
+        engines::cleanup();
+        std::process::exit(code);
     }
-    if let Err(e) = tui(a) {
+    let result = tui(a);
+    engines::cleanup();
+    if let Err(e) = result {
         eprintln!("remold: {e}");
         std::process::exit(1);
     }
