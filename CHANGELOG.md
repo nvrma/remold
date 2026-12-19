@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.0.0
+
+remold becomes a converter for every kind of file you have, with a screen built to be used with the keyboard or the mouse, and it runs on Windows.
+
+### Added
+
+- **Documents, spreadsheets and slides.** Word (DOCX, DOC), OpenDocument, RTF, Markdown, HTML, plain text and EPUB to PDF, Word, ODT, RTF, text, Markdown, HTML or EPUB; Excel (XLSX, XLS), ODS, CSV and TSV to PDF, XLSX, ODS, CSV (the first sheet, or every sheet in a folder), JSON records or HTML; PowerPoint (PPTX, PPT) and ODP to PDF, PPTX, ODP or a folder of slide images. LibreOffice and pandoc do the work, each where it's best, and CSV to JSON needs nothing installed.
+- **More for PDFs and audio:** a PDF's text (with pdftotext, or Ghostscript), grayscale PDFs for printing, and FLAC and WAV.
+- **New presets:** Document to PDF, Word document, Markdown, Ebook, Sheet to PDF, Excel workbook, CSV, Every sheet as CSV, JSON records, Slides to PDF, Slides as images, PowerPoint, Grayscale PDF, Plain text and Lossless audio. A CSV starts as an Excel workbook, anything else as a PDF.
+- **Windows.** Builds for x86_64 and ARM64, a PowerShell installer (`irm https://nakulv.com/remold/install.ps1 | iex`), winget lines in Doctor, and Ghostscript and LibreOffice found where their installers put them.
+- **A four-step first-run setup:** a welcome, what works on this computer (with the install line to copy), where finished files go, and a tour of the three screens. Every step name is a button back.
+- **The mouse, everywhere.** Things light up under the pointer; drag down the file list to tick many; click the path to go up, a chip to show one kind, a plan cell to change its format or preset, ✕ to drop a file or stop one, the steps at the top to move between screens, any key hint to press it; right-click a plan row for its formats; scroll any list or long box; click or drag the scroll bars.
+- **Find as you type** with `/`, one kind of file with `f` or the chips, hidden files with `.`, and `~` for home.
+- **Settings** with `,`: where results go, files at once, the bell, hidden files, and the setup again.
+- **When it's done:** `o` opens the folder, `y` copies a result's path (through the terminal, so it works over SSH), the terminal's title shows progress, and a bell rings after a long batch.
+- The plan shows a quality bar with buttons, the format and preset pickers show each choice's size estimate, notes at the bottom say whether something went well or needs you, and Doctor scrolls.
+
+### Changed
+
+- The done line reads "81 MB saved (94%)", and the size change is left out for documents, where it means nothing.
+- Fit under 10 MB and Fit under 25 MB are for images, video, audio and PDFs, not documents.
+- Releases are published only once all twelve downloads (Linux, macOS and Windows, x86_64 and ARM64, with checksums) are attached.
+
+
 ## 0.1.0
 
 The first release.

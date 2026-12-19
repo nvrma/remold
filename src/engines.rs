@@ -69,10 +69,11 @@ fn search_dirs() -> Vec<PathBuf> {
     if cfg!(windows) {
         // Installers that don't add themselves to PATH: LibreOffice,
         // Ghostscript (gs\gs10.04.0\bin), ImageMagick, vips.
-        for base in [std::env::var_os("ProgramFiles"), std::env::var_os("ProgramFiles(x86)"), std::env::var_os("LOCALAPPDATA")]
-            .into_iter()
-            .flatten()
-            .map(PathBuf::from)
+        for base in
+            [std::env::var_os("ProgramFiles"), std::env::var_os("ProgramFiles(x86)"), std::env::var_os("LOCALAPPDATA")]
+                .into_iter()
+                .flatten()
+                .map(PathBuf::from)
         {
             extra.push(base.join("LibreOffice").join("program"));
             extra.push(base.join("Pandoc"));

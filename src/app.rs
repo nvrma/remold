@@ -211,6 +211,9 @@ pub struct App {
     /// When the queue finished, to say how long it took.
     pub finished_at: Option<Instant>,
     pub run_started: Option<Instant>,
+    /// Screens drawn in tests can look like they're converting.
+    #[cfg(test)]
+    pub fake_running: bool,
 }
 
 impl App {
@@ -250,6 +253,8 @@ impl App {
             last_click: None,
             finished_at: None,
             run_started: None,
+            #[cfg(test)]
+            fake_running: false,
         }
     }
 
@@ -293,6 +298,10 @@ impl App {
     }
 
     pub fn running(&self) -> bool {
+        #[cfg(test)]
+        if self.fake_running {
+            return true;
+        }
         self.runner.as_ref().is_some_and(|r| r.running())
     }
 

@@ -1,0 +1,24 @@
+name: Something doesn't work
+description: A file that won't convert, a screen that looks wrong, a crash.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you got. For a file that failed, the details screen (enter on it) shows the engine's own words; paste them here.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: remold doctor
+      description: The output of `remold doctor`, which shows your engines and their versions.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version and system
+      placeholder: remold 1.0.0 on macOS 15, in Ghostty
+    validations:
+      required: true

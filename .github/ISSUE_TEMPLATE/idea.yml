@@ -1,0 +1,11 @@
+name: An idea
+description: A format, a preset or a change that would make remold better.
+labels: [idea]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you'd like
+      description: What you're trying to do with your files, and how remold could help.
+    validations:
+      required: true

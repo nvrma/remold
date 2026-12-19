@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Docs
+    url: https://nakulv.com/remold/
+    about: Every screen, preset and option, explained.
+  - name: A security problem
+    url: https://github.com/nvrma/remold/blob/main/SECURITY.md
+    about: Please email it instead of opening an issue.

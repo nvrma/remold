@@ -2,53 +2,53 @@
 
 # remold
 
-**Convert and shrink images, video, audio and PDFs from one terminal screen, without ever touching the originals.**
+**Convert and shrink any file from one terminal screen: photos, video, audio, PDFs, Word, Excel and slides. Your originals are never touched.**
 
 [![CI](https://github.com/nvrma/remold/actions/workflows/ci.yml/badge.svg)](https://github.com/nvrma/remold/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/nvrma/remold?sort=semver)](https://github.com/nvrma/remold/releases)
+[![Platforms](https://img.shields.io/badge/runs_on-Linux%20·%20macOS%20·%20Windows-555)](#install)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Website & docs](https://nakulv.com/remold/) · [Releases](https://github.com/nvrma/remold/releases) · [Changelog](CHANGELOG.md)
+[Website & docs](https://nakulv.com/remold/) · [Install](#install) · [Releases](https://github.com/nvrma/remold/releases) · [Changelog](CHANGELOG.md)
+
+<img src="docs/screens/plan.svg" alt="The remold plan: eight files in ~/Pictures/trip, each with a target format, a preset and a size estimate. Two HEIC photos become WebP with Web image, a 4K MOV becomes a 1080p MP4, a scanned PDF gets Email PDF, a Word report, an Excel budget and a PowerPoint deck become PDFs, and a WAV memo becomes M4A. Below, the selected photo's settings and exact output path." width="880">
 
 </div>
 
-```
- ◆ remold                                                         ① files ── ② plan ── ③ convert
-────────────────────────────────────────────────────────────────────────────────────────────────
+Shrinking a video for a chat app, turning iPhone photos into something a website takes, sending a Word file as a PDF, or getting a spreadsheet into your code as JSON means remembering flags for half a dozen tools, or uploading private files to a website covered in ads.
 
-  5 files · 34 MB                                             results go next to the originals
+remold is one screen in your terminal. Tick the files, pick an outcome (*Web image*, *Phone video*, *Document to PDF*, *Fit under 25 MB*), and it runs the right tool for each file, shows the progress, and gives you the before and after. It runs the tools you already trust (ffmpeg, vips or ImageMagick, Ghostscript, LibreOffice and pandoc) and never changes or deletes an original.
 
-     FILE                     TYPE       SIZE  →  TARGET       PRESET                  EST.
-  ▌◩ IMG_2041.heic            image    768 KB  →  webp         Web image            ~855 KB
-   ◩ photo.jpg                image    638 KB  →  webp         Web image            ~855 KB
-   ▶ trip.mp4                 video     21 MB  →  mp4 1080p    Phone video          ~7.7 MB
-   ▤ scan.pdf                 pdf      6.3 MB  →  pdf          Email PDF           ≤ 6.3 MB
-   ♪ talk.wav                 audio    5.3 MB  →  m4a          Smaller audio        ~600 KB
-
-  ──────────────────────────────────────────────────────────────────────────────────────────────
-  IMG_2041.heic  4032×3024
-  Web image: WebP at quality 80, at most 2560 px on the long side, metadata and location removed
-  → ~/trip/IMG_2041.webp  with vips
-
-  enter  start   p  preset   t  format   + -  quality   o  where   x  drop   a  add files
-```
-
-Shrinking a video for a chat app, turning iPhone photos into something a website takes, or getting a scanned PDF under a mail limit means remembering flags for five different tools, or uploading private files to a website covered in ads. Self-hosted converters fix the privacy part, but they need Docker and a browser, and they can't run on a server you only reach over SSH.
-
-remold is one screen in your terminal. Pick the files, pick an outcome (*Web image*, *Phone video*, *Fit under 25 MB*), and it runs the right tool for each file, shows the progress, and gives you the before and after sizes. It runs the tools you already trust (ffmpeg, vips or ImageMagick, and Ghostscript) and never changes or deletes an original.
-
-- **Outcomes, not flags.** Presets say what you want: *Web image*, *Phone video*, *Email PDF*, *GIF from clip*, *Podcast audio*, *Fit under 10 MB*. Change the format with `t` and the quality with `+` and `-` when you want to.
-- **Safe by default.** Every result is a new file, checked before it's kept. A compressed file that comes out bigger is thrown away.
-- **Works over SSH.** No browser, no Docker, no daemon. It runs wherever your files are.
-- **A screen and a command line.** `remold IMG_*.heic --to webp` does the same thing from a script, with `--json` if you want it.
+<table>
+<tr>
+<td width="50%"><b>Outcomes, not flags</b><br>Presets say what you want: <i>Web image</i>, <i>Phone video</i>, <i>Email PDF</i>, <i>Excel workbook</i>, <i>JSON records</i>, <i>Fit under 10 MB</i>. Change the format with <kbd>t</kbd> and the quality with <kbd>+</kbd> <kbd>-</kbd> when you want to.</td>
+<td width="50%"><b>Every kind of file</b><br>Images, video, audio, PDFs, Word and Markdown documents, Excel and CSV sheets, PowerPoint slides: over 35 formats in and 30 out, each through the engine that does it best.</td>
+</tr>
+<tr>
+<td><b>Safe by default</b><br>Every result is a new file, read back and checked before it's kept. A compressed file that comes out bigger is thrown away. Stopping removes what was started.</td>
+<td><b>A real TUI</b><br>A short first-run setup, full mouse support (click, drag to tick, scroll, right-click), a find-as-you-type file browser, settings, and a Doctor that says what's missing.</td>
+</tr>
+<tr>
+<td><b>Works over SSH</b><br>No browser, no Docker, no daemon. It runs wherever your files are, on Linux, macOS and Windows.</td>
+<td><b>A screen and a command line</b><br><code>remold report.docx --to pdf</code> does the same from a script, with <code>--json</code> when you want it.</td>
+</tr>
+</table>
 
 ## Install
+
+**macOS and Linux:**
 
 ```sh
 curl -fsSL https://nakulv.com/remold/install.sh | sh
 ```
 
-The script downloads the prebuilt binary for your system (Linux or macOS, x86_64 or ARM64), checks its SHA-256 checksum and installs it to `~/.local/bin`, with no `sudo`. Set `REMOLD_INSTALL_DIR` to put it somewhere else. You can [read the script first](install.sh).
+**Windows** (PowerShell):
+
+```powershell
+irm https://nakulv.com/remold/install.ps1 | iex
+```
+
+Both download the prebuilt binary for your system (x86_64 or ARM64), check its SHA-256 checksum and install it for you only, with no `sudo` or administrator: to `~/.local/bin`, or `%LOCALAPPDATA%\Programs\remold` (added to your PATH). Set `REMOLD_INSTALL_DIR` to put it somewhere else, or `REMOLD_VERSION=v1.0.0` for a particular release. You can read [install.sh](install.sh) and [install.ps1](install.ps1) first.
 
 <details>
 <summary>Other ways to install</summary>
@@ -58,6 +58,8 @@ The script downloads the prebuilt binary for your system (Linux or macOS, x86_64
 ```sh
 cargo install --locked --git https://github.com/nvrma/remold
 ```
+
+**From a release:** download the archive for your system from [Releases](https://github.com/nvrma/remold/releases), check it against its `.sha256`, and put `remold` (or `remold.exe`) on your PATH.
 
 **From source:**
 
@@ -69,39 +71,80 @@ cargo build --release
 
 </details>
 
-remold runs these, which you install yourself. `remold doctor` shows what's there and gives the one line that adds what's missing on your system:
+### The engines
 
-| For | Tool | macOS | Debian / Ubuntu |
-|---|---|---|---|
-| Video, audio, GIFs | ffmpeg (with ffprobe) | `brew install ffmpeg` | `sudo apt install ffmpeg` |
-| Images | vips, or ImageMagick | `brew install vips` | `sudo apt install libvips-tools` |
-| PDFs | Ghostscript (qpdf helps) | `brew install ghostscript qpdf` | `sudo apt install ghostscript qpdf` |
-| A little smaller PNG and JPG | oxipng, jpegoptim (optional) | `brew install oxipng jpegoptim` | `sudo apt install jpegoptim` |
+remold drives these programs, which you install yourself; it never installs anything. Run `remold doctor` (or press <kbd>d</kbd>) to see what works on your computer and get the one line that adds what's missing:
 
-Images work with ffmpeg alone too (JPG, PNG and WebP), so ffmpeg is the one to start with. HEIC photos need vips or an ImageMagick with HEIC, and icons need ImageMagick.
+| For | Engine | macOS | Debian / Ubuntu | Windows |
+|---|---|---|---|---|
+| Video, audio, GIFs | ffmpeg | `brew install ffmpeg` | `sudo apt install ffmpeg` | `winget install Gyan.FFmpeg` |
+| Images, HEIC | vips (or ImageMagick) | `brew install vips` | `sudo apt install libvips-tools` | `winget install libvips.libvips` |
+| PDFs | Ghostscript (qpdf, pdftotext help) | `brew install ghostscript qpdf poppler` | `sudo apt install ghostscript qpdf poppler-utils` | `winget install ArtifexSoftware.GhostScript` |
+| Word, Excel, PowerPoint | LibreOffice | `brew install --cask libreoffice` | `sudo apt install libreoffice-nogui` | `winget install TheDocumentFoundation.LibreOffice` |
+| Markdown, EPUB | pandoc | `brew install pandoc` | `sudo apt install pandoc` | `winget install JohnMacFarlane.Pandoc` |
+
+Start with what you need. ffmpeg alone covers video, audio and JPG, PNG and WebP images; CSV to JSON and TSV to CSV need nothing at all.
 
 ## Using it
 
-Run `remold` in a folder. The first time, a short setup shows what works on this computer and asks where finished files should go: next to the originals, or in a `remolded` folder beside them.
+Run `remold` in a folder. The first time, a four-step setup welcomes you, shows what works on this computer, asks where finished files should go (next to the originals, or in a `remolded` folder), and gives a quick tour.
 
-1. **Files:** tick files with `space` (or click them), or `a` for everything in the folder. You can also paste paths or drop files onto the terminal. `enter` goes on.
-2. **Plan:** each file gets its kind's usual preset. `p` picks another preset, `t` another format, `+` `-` change the quality, `m` keeps or removes a photo's metadata, and `o` switches where results go. In a picker, `a` uses the choice for every file of that kind. The bottom of the screen says exactly what will be made, where, and with which tool.
-3. **Convert:** every file shows its progress, then its size before and after. `x` stops one, `X` stops all. `enter` shows the details, including the engine's own words when something failed. `r` puts what didn't work back in the plan, and `n` starts a new batch.
+<img src="docs/screens/setup-welcome.svg" alt="The first-run welcome: the remold wordmark, the seven kinds of file it converts, five example presets, and the promise that originals are never changed." width="880">
 
-`remold photo.heic clip.mov` opens straight on the plan with those files. `d` opens Doctor and `?` the keys from anywhere.
+**① Files.** Tick files with <kbd>space</kbd> or a click, or drag down the list to tick many. <kbd>a</kbd> ticks everything shown, <kbd>/</kbd> finds by name as you type, and the chips at the top (or <kbd>f</kbd>) show one kind at a time. Click a folder in the path to go up. You can also paste paths or drop files onto the terminal.
+
+<img src="docs/screens/files.svg" alt="The file browser in ~/Pictures/trip, with chips for each kind of file, five files ticked, and the selected Word report described at the bottom." width="880">
+
+**② Plan.** Each file gets its kind's usual preset. Click a file's target or preset (or press <kbd>t</kbd> and <kbd>p</kbd>) to change it, <kbd>+</kbd> <kbd>-</kbd> turn the quality, <kbd>m</kbd> keeps or removes a photo's metadata, and <kbd>o</kbd> switches where results go. In a picker, <kbd>a</kbd> uses the choice for every file of that kind. The bottom of the screen says exactly what will be made, where, and with which engine.
+
+<img src="docs/screens/picker.svg" alt="The format picker for a Word report: PDF, ODT, rich text, plain text, Markdown, web page and EPUB, each with a line on when to use it." width="880">
+
+**③ Convert.** Every file shows its progress, then its size before and after. <kbd>x</kbd> (or the ✕ on its row) stops one, <kbd>X</kbd> stops all, and <kbd>enter</kbd> shows the details, including the engine's own words when something failed. When it's done, <kbd>o</kbd> opens the folder, <kbd>y</kbd> copies a result's path (it works over SSH too), <kbd>r</kbd> puts what didn't work back in the plan, and <kbd>n</kbd> starts a new batch. The terminal's title shows how far along it is, and a bell rings when a long batch finishes.
+
+<img src="docs/screens/queue.svg" alt="Converting: two photos done at 82 percent smaller, the video encoding at 62 percent, the PDF being laid out by LibreOffice, and four files waiting." width="880">
+
+<kbd>?</kbd> shows every key and mouse action, <kbd>,</kbd> opens the settings, and <kbd>d</kbd> opens Doctor, from anywhere. `remold photo.heic clip.mov` opens straight on the plan with those files.
+
+### Keys and mouse
+
+| | Keys | Mouse |
+|---|---|---|
+| Move, pick | <kbd>↑</kbd> <kbd>↓</kbd>, <kbd>space</kbd>, <kbd>a</kbd> | click, drag, scroll; click the scroll bar to jump |
+| Folders | <kbd>enter</kbd>, <kbd>←</kbd>, <kbd>~</kbd>, <kbd>.</kbd> hidden files | double-click a folder; click the path to go up |
+| Find | <kbd>/</kbd> type, <kbd>f</kbd> one kind, <kbd>esc</kbd> clears | click a chip |
+| Plan | <kbd>p</kbd> preset, <kbd>t</kbd> format, <kbd>+</kbd> <kbd>-</kbd>, <kbd>m</kbd>, <kbd>o</kbd>, <kbd>x</kbd> | click a cell; right-click a row; ✕ drops it |
+| Convert | <kbd>x</kbd> <kbd>X</kbd> stop, <kbd>enter</kbd> details, <kbd>o</kbd> <kbd>y</kbd> <kbd>r</kbd> <kbd>n</kbd> | ✕ on a running row |
+| Anywhere | <kbd>?</kbd> help, <kbd>,</kbd> settings, <kbd>d</kbd> doctor, <kbd>q</kbd> quit | click any key shown at the bottom; click the steps at the top |
 
 ### From scripts
 
 ```sh
 remold IMG_*.heic --to webp                 # a format, at its usual quality
 remold ./clips --preset phone-video         # a folder, with a preset
-remold scan.pdf --max-size 10MB             # fit under a size, any kind of file
+remold scan.pdf --max-size 10MB             # fit under a size
+remold report.docx notes.md --to pdf        # documents to PDF
+remold budget.xlsx --to csv-sheets          # every sheet as its own CSV
+remold contacts.csv --to json               # rows as JSON records
 remold talk.wav --preset podcast-audio -o ~/out
 remold *.png --to avif --quality 55 --dry-run
 remold *.jpg --to webp --json | jq '.[].after'
 ```
 
-It prints one line per file and exits with 1 if any file failed, or 130 if you pressed Ctrl+C. `remold --help` lists every option.
+It prints one line per file and exits with 1 if any file failed, or 130 if you pressed Ctrl+C. `remold --help` lists every option, and `remold presets` every preset.
+
+## What it converts
+
+| From | To |
+|---|---|
+| **Images:** JPG, PNG, WebP, HEIC, AVIF, GIF, TIFF, BMP | WebP, JPG, PNG, AVIF, ICO, a one-page PDF |
+| **Video:** MP4, MOV, MKV, WebM, AVI | MP4 (H.264, HEVC or AV1), WebM, GIF, or just the sound |
+| **Audio:** MP3, WAV, FLAC, M4A, AAC, Ogg, Opus | MP3, M4A, Opus, FLAC, WAV |
+| **PDFs** | a smaller or grayscale PDF, PNG or JPG pages, plain text |
+| **Documents:** DOCX, DOC, ODT, RTF, Markdown, HTML, TXT, EPUB | PDF, DOCX, ODT, RTF, plain text, Markdown, HTML, EPUB |
+| **Sheets:** XLSX, XLS, ODS, CSV, TSV | PDF, XLSX, ODS, CSV (first or every sheet), JSON, HTML |
+| **Slides:** PPTX, PPT, ODP | PDF, PPTX, ODP, PNG or JPG slides |
+
+remold reads what a file is from its first bytes, not its name, so a `photo.jpg` that's really a PNG is handled as a PNG. Text formats (CSV, Markdown) are read by name, once their bytes show they're text.
 
 ## Presets
 
@@ -109,18 +152,25 @@ It prints one line per file and exits with 1 if any file failed, or 130 if you p
 |---|---|---|
 | `web-image` | images | WebP at quality 80, at most 2560 px, no metadata |
 | `smaller-image` | images | the same format when it's JPG, PNG or AVIF (WebP otherwise), smaller |
-| `phone-video` | video | H.264 MP4 up to 1080p that plays everywhere, starts before it's fully downloaded |
+| `phone-video` | video | H.264 MP4 up to 1080p that plays everywhere and starts before it's fully downloaded |
 | `archive-video` | video | AV1 at full size and high quality (HEVC when there's no AV1 encoder) |
 | `gif` | video | a GIF at 15 fps, 480 px wide, colours picked from the clip |
 | `smaller-audio` | audio, video | M4A at 160 kbps |
 | `podcast-audio` | audio, video | Opus at 64 kbps mono |
+| `lossless-audio` | audio | FLAC: nothing lost, half the size of WAV |
 | `email-pdf` | PDFs | images at 150 dpi; lower if it's still over 10 MB |
+| `gray-pdf` | PDFs | a grayscale PDF for printing in black and white |
 | `pdf-pages` | PDFs | every page as a PNG, in a folder |
-| `fit-10mb`, `fit-25mb` | everything | the best that fits: lower quality first, then a smaller size; video in two passes |
+| `plain-text` | PDFs, documents | just the words |
+| `doc-pdf` | documents | a PDF, laid out by LibreOffice (Markdown through pandoc first) |
+| `word`, `markdown`, `ebook` | documents | DOCX, Markdown (GitHub style) or EPUB |
+| `sheet-pdf`, `excel` | sheets | every sheet as a PDF, or an XLSX workbook (CSV starts here) |
+| `csv`, `csv-sheets` | sheets | the first sheet as CSV, or every sheet as its own CSV in a folder |
+| `json-rows` | sheets | the first sheet as JSON records, named by the header row |
+| `slides-pdf`, `slides-images`, `powerpoint` | slides | a PDF, a folder of PNGs, or a PPTX |
+| `fit-10mb`, `fit-25mb` | images, video, audio, PDFs | the best that fits: lower quality first, then a smaller size; video in two passes |
 
-Formats: images to WebP, JPG, PNG, AVIF, ICO or a one-page PDF; video to MP4 (H.264, HEVC or AV1), WebM, GIF, or just the sound; audio to MP3, M4A or Opus; PDFs to a smaller PDF or to PNG or JPG pages.
-
-Your own presets go in `~/.config/remold/presets.toml`. `remold presets --init` writes one with two examples, and `remold presets` lists them all. A preset with the id of a built-in one replaces it, and `extra_args` passes flags straight to the engine when you need one remold doesn't know.
+Your own presets go in `~/.config/remold/presets.toml` (`%APPDATA%\remold\presets.toml` on Windows). `remold presets --init` writes one with two examples. A preset with the id of a built-in one replaces it, and `extra_args` passes flags straight to the engine when you need one remold doesn't know.
 
 ```toml
 [[preset]]
@@ -135,16 +185,17 @@ max_px = 1600
 ## What it promises
 
 - **Originals are only ever read.** remold never writes to, renames or deletes a file you gave it.
-- **Nothing is overwritten.** A result gets its own name: `photo.webp`, then `photo-1.webp`. The same format out as in gets `-min` (`scan-min.pdf`), and PDF pages go in a folder (`scan-pages/`).
-- **Results are checked before they're kept.** Each one is written to a hidden temp file next to where it goes, then read back: images must open, videos must have their picture and sound and the same length, PDFs the same page count. Only then is it moved into place, so a crash never leaves half a file.
+- **Nothing is overwritten.** A result gets its own name: `photo.webp`, then `photo-1.webp`. The same format out as in gets `-min` (`scan-min.pdf`), and pages, slides or sheets go in a folder (`scan-pages/`, `deck-slides/`, `budget-sheets/`).
+- **Results are checked before they're kept.** Each one is written to a hidden temp file next to where it goes, then read back: images must open, videos must have their picture and sound and the same length, PDFs the same page count, Office files must be real Office files and JSON must parse. Only then is it moved into place, so a crash never leaves half a file.
 - **No gain, no file.** When you're shrinking and the result isn't smaller, it's thrown away and remold says so.
-- **Stopping is clean.** Every engine runs in its own process group, so Ctrl+C, `x` or quitting stops all of it and removes what it started.
-- **Photos lose their location** (and the rest of their metadata) unless you keep it with `m` or `--keep-metadata`.
+- **Stopping is clean.** Every engine runs in its own process group (a process tree on Windows), so Ctrl+C, <kbd>x</kbd> or quitting stops all of it and removes what it started.
+- **Photos lose their location** (and the rest of their metadata) unless you keep it with <kbd>m</kbd> or `--keep-metadata`.
+- **LibreOffice runs on its own.** remold gives it a private settings folder, so it never disturbs a LibreOffice you have open, and removes it when it's done.
 - **Nothing leaves your machine**, and remold never installs anything.
 
 ## Settings
 
-`~/.config/remold/settings.toml` keeps where results go (`out = "beside"` or `"folder"`) and how many files convert at once (`jobs`; 0 picks half your cores, at most 4, and video always runs one at a time). `REMOLD_CONFIG_DIR` moves the folder.
+<kbd>,</kbd> opens them, and they're kept in `~/.config/remold/settings.toml`: where results go, how many files convert at once (video, PDFs and documents always go one at a time), the bell when a long batch is done, and whether hidden files are listed. `REMOLD_CONFIG_DIR` moves the folder.
 
 | Variable | Does |
 |---|---|
@@ -155,19 +206,19 @@ max_px = 1600
 
 ## Good to know
 
-- remold runs on Linux and macOS. Windows isn't supported yet.
-- Estimates in the plan (`~7.7 MB`) are rough guides for picking a preset; the sizes after are real.
+- Estimates in the plan (`~7.7 MB`) are rough guides for picking a preset; the sizes after are real. Documents have no estimate.
+- Documents are laid out by LibreOffice, so a Word file comes out as LibreOffice prints it: close to Word, not always identical. Markdown loses pictures it can't carry.
 - HDR video from phones becomes ordinary (SDR) video and can look a little flat; tone mapping is on the list.
-- ImageMagick isn't used for PDFs, so its security policy on many Linux systems doesn't get in the way.
+- On Windows, use Windows Terminal for the mouse and full colours.
 
 ## Roadmap
 
-- **0.2:** image previews, watch a folder, a presets screen, size limits for GIFs, HDR tone mapping.
-- **0.3:** documents through pandoc and LibreOffice (DOCX, Markdown, HTML, ODT to PDF), and data files (CSV, JSON, XLSX).
-- **Later:** OCR for scanned PDFs, subtitles, ebooks, your own converters in TOML, running on a machine you pick from [drawer](https://github.com/nvrma/drawer), Windows.
+- Image previews in the plan, a watched folder, a presets screen, HDR tone mapping.
+- Combine PDFs and images into one PDF, OCR for scanned PDFs, subtitles.
+- Your own converters in TOML, and running on a machine you pick from [drawer](https://github.com/nvrma/drawer).
 
-remold fits with [drawer](https://github.com/nvrma/drawer), which gets you onto a machine, and [rounds](https://github.com/nvrma/rounds), which shows what needs you there.
+remold fits with [drawer](https://github.com/nvrma/drawer), which gets you onto a machine, and [rounds](https://github.com/nvrma/rounds), which shows what needs you there. Ideas and bugs are welcome in [issues](https://github.com/nvrma/remold/issues); see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-MIT. remold runs ffmpeg, vips, ImageMagick and Ghostscript as separate programs and doesn't include or link any of them; each keeps its own license.
+MIT. remold runs ffmpeg, vips, ImageMagick, Ghostscript, LibreOffice and pandoc as separate programs and doesn't include or link any of them; each keeps its own license.

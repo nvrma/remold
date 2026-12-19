@@ -407,7 +407,8 @@ fn crumbs(buf: &mut Buffer, app: &App, x: u16, y: u16, w: u16) {
     parts.extend(path.split(is_sep).filter(|p| !p.is_empty()).map(str::to_string));
     let n = parts.len();
     // Each part after the first is drawn with the separator before it.
-    let label = |i: usize, p: &str| if i == 0 || (i == 1 && parts[0] == "/") { p.to_string() } else { format!("{sep}{p}") };
+    let label =
+        |i: usize, p: &str| if i == 0 || (i == 1 && parts[0] == "/") { p.to_string() } else { format!("{sep}{p}") };
     let width = |from: usize| -> usize {
         (from..n).map(|i| label(i, &parts[i]).chars().count()).sum::<usize>() + if from > 0 { 1 } else { 0 }
     };

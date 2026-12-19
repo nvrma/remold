@@ -1,4 +1,6 @@
 mod app;
+#[cfg(test)]
+mod capture;
 mod cli;
 mod engines;
 mod files;
@@ -29,8 +31,9 @@ USAGE:
     remold --version | --help
 
 OPTIONS (with files):
-    -t, --to <format>      webp jpg png avif ico pdf · mp4 hevc av1 webm gif · mp3 m4a opus
-    -p, --preset <id>      web-image, phone-video, fit-25mb, email-pdf, … (see remold presets)
+    -t, --to <format>      webp jpg png avif ico pdf · mp4 hevc av1 webm gif · mp3 m4a opus flac wav
+                           docx odt rtf txt md html epub · xlsx ods csv csv-sheets json · pptx odp
+    -p, --preset <id>      web-image, phone-video, doc-pdf, json-rows, fit-25mb, … (see remold presets)
     -s, --max-size <size>  make each file fit under a size: 25MB, 800KB
     -q, --quality <0-100>  quality instead of the preset's
         --max-px <n>       images: longest side; video: lines (1080 = 1080p)
@@ -47,14 +50,15 @@ the original), and only then given a name nothing else has: photo.webp,
 then photo-1.webp. A compressed file that comes out bigger is thrown away.
 Ctrl+C stops the engines and removes what they started.
 
-PDF pages become a folder (scan-pages/). A smaller file in the same format
-gets -min: scan-min.pdf.
+PDF pages, slides and sheets become a folder (scan-pages/, deck-slides/,
+budget-sheets/). A smaller file in the same format gets -min: scan-min.pdf.
 
-remold runs ffmpeg, vips or ImageMagick, and Ghostscript, which you install
-yourself; `remold doctor` gives the one line for your system.
+remold runs ffmpeg, vips or ImageMagick, Ghostscript, LibreOffice and pandoc,
+which you install yourself; `remold doctor` gives the one line for your system.
 
 ENVIRONMENT:
-    REMOLD_CONFIG_DIR=<dir>   settings and presets (default ~/.config/remold)
+    REMOLD_CONFIG_DIR=<dir>   settings and presets (default ~/.config/remold,
+                              %APPDATA%\remold on Windows)
     REMOLD_NO_MOUSE=1         leave the mouse to the terminal
     REMOLD_NO_SETUP=1         never show the first-run setup
     REMOLD_LOG=1              print the engines' output when a file fails

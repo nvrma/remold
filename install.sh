@@ -87,6 +87,12 @@ main() {
     tmp=$(mktemp -d 2>/dev/null || mktemp -d -t remold)
     trap 'rm -rf "$tmp"' EXIT INT TERM
 
+    case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*)
+            die "on Windows, install from PowerShell instead:
+  irm https://nakulv.com/remold/install.ps1 | iex" ;;
+    esac
+
     if target=$(detect_target); then
         if [ "$VERSION" = "latest" ]; then
             base="https://github.com/$REPO/releases/latest/download"
