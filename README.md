@@ -7,13 +7,23 @@
 [![CI](https://github.com/nvrma/remold/actions/workflows/ci.yml/badge.svg)](https://github.com/nvrma/remold/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/nvrma/remold?sort=semver)](https://github.com/nvrma/remold/releases)
 [![Platforms](https://img.shields.io/badge/runs_on-Linux%20·%20macOS%20·%20Windows-555)](#install)
+[![Downloads](https://img.shields.io/github/downloads/nvrma/remold/total?color=555)](https://github.com/nvrma/remold/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Website & docs](https://nakulv.com/remold/) · [Install](#install) · [Releases](https://github.com/nvrma/remold/releases) · [Changelog](CHANGELOG.md)
+**[Website & docs](https://nakulv.com/remold/)** · [Install](#install) · [What it converts](#what-it-converts) · [Releases](https://github.com/nvrma/remold/releases) · [Changelog](CHANGELOG.md)
 
-<img src="docs/screens/plan.svg" alt="The remold plan: eight files in ~/Pictures/trip, each with a target format, a preset and a size estimate. Two HEIC photos become WebP with Web image, a 4K MOV becomes a 1080p MP4, a scanned PDF gets Email PDF, a Word report, an Excel budget and a PowerPoint deck become PDFs, and a WAV memo becomes M4A. Below, the selected photo's settings and exact output path." width="880">
+<img src="docs/screens/tour.svg" alt="A short loop through remold: ticking files in ~/Pictures/trip, the plan with a format and preset for each of eight files, the format picker for a Word report, the files converting with live progress, and the finished batch with sizes before and after." width="880">
+
+<sub>The app itself, drawn from a made-up folder: tick files, check the plan, convert.</sub>
 
 </div>
+
+<br>
+
+```sh
+curl -fsSL https://nakulv.com/remold/install.sh | sh      # macOS and Linux
+irm https://nakulv.com/remold/install.ps1 | iex           # Windows, in PowerShell
+```
 
 Shrinking a video for a chat app, turning iPhone photos into something a website takes, sending a Word file as a PDF, or getting a spreadsheet into your code as JSON means remembering flags for half a dozen tools, or uploading private files to a website covered in ads.
 
@@ -31,6 +41,25 @@ remold is one screen in your terminal. Tick the files, pick an outcome (*Web ima
 <tr>
 <td><b>Works over SSH</b><br>No browser, no Docker, no daemon. It runs wherever your files are, on Linux, macOS and Windows.</td>
 <td><b>A screen and a command line</b><br><code>remold report.docx --to pdf</code> does the same from a script, with <code>--json</code> when you want it.</td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screens/setup-welcome.svg" alt="The first-run welcome screen"></td>
+<td width="50%"><img src="docs/screens/picker-sheet.svg" alt="The preset picker for an Excel budget"></td>
+</tr>
+<tr>
+<td align="center"><sub>A four-step setup the first time you run it</sub></td>
+<td align="center"><sub>Presets that say what you want, for every kind of file</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screens/done.svg" alt="A finished batch with sizes before and after"></td>
+<td><img src="docs/screens/doctor.svg" alt="Doctor, listing which engines are installed"></td>
+</tr>
+<tr>
+<td align="center"><sub>Sizes before and after, and every result checked</sub></td>
+<td align="center"><sub>Doctor says what's missing, and installs it if you say yes</sub></td>
 </tr>
 </table>
 
@@ -89,7 +118,7 @@ Start with what you need. ffmpeg alone covers video, audio and JPG, PNG and WebP
 
 Run `remold` in a folder. The first time, a four-step setup welcomes you, shows what works on this computer, asks where finished files should go (next to the originals, or in a `remolded` folder), and gives a quick tour.
 
-<img src="docs/screens/setup-welcome.svg" alt="The first-run welcome: the remold wordmark, the seven kinds of file it converts, five example presets, and the promise that originals are never changed." width="880">
+<img src="docs/screens/setup-engines.svg" alt="The second setup step: which engines this computer has, what each one is for, and the one line that installs what is missing, which remold runs when you press i and say yes." width="880">
 
 **① Files.** Tick files with <kbd>space</kbd> or a click, or drag down the list to tick many. <kbd>a</kbd> ticks everything shown, <kbd>/</kbd> finds by name as you type, and the chips at the top (or <kbd>f</kbd>) show one kind at a time. Click a folder in the path to go up. You can also paste paths or drop files onto the terminal.
 
@@ -101,7 +130,7 @@ Run `remold` in a folder. The first time, a four-step setup welcomes you, shows 
 
 **③ Convert.** Every file shows its progress, then its size before and after. <kbd>x</kbd> (or the ✕ on its row) stops one, <kbd>X</kbd> stops all, and <kbd>enter</kbd> shows the details, including the engine's own words when something failed. When it's done, <kbd>o</kbd> opens the folder, <kbd>y</kbd> copies a result's path (it works over SSH too), <kbd>r</kbd> puts what didn't work back in the plan, and <kbd>n</kbd> starts a new batch. The terminal's title shows how far along it is, and a bell rings when a long batch finishes.
 
-<img src="docs/screens/queue.svg" alt="Converting: two photos done at 82 percent smaller, the video encoding at 62 percent, the PDF being laid out by LibreOffice, and four files waiting." width="880">
+<img src="docs/screens/queue.svg" alt="Converting: two photos done, each much smaller, the video encoding at 62 percent, and five files waiting their turn." width="880">
 
 <kbd>?</kbd> shows every key and mouse action, <kbd>,</kbd> opens the settings, and <kbd>d</kbd> opens Doctor, from anywhere. `remold photo.heic clip.mov` opens straight on the plan with those files.
 
@@ -148,6 +177,11 @@ remold reads what a file is from its first bytes, not its name, so a `photo.jpg`
 
 ## Presets
 
+`remold presets` lists them all. These come built in:
+
+<details>
+<summary>All 26 built-in presets</summary>
+
 | Preset | For | What it makes |
 |---|---|---|
 | `web-image` | images | WebP at quality 80, at most 2560 px, no metadata |
@@ -169,6 +203,8 @@ remold reads what a file is from its first bytes, not its name, so a `photo.jpg`
 | `json-rows` | sheets | the first sheet as JSON records, named by the header row |
 | `slides-pdf`, `slides-images`, `powerpoint` | slides | a PDF, a folder of PNGs, or a PPTX |
 | `fit-10mb`, `fit-25mb` | images, video, audio, PDFs | the best that fits: lower quality first, then a smaller size; video in two passes |
+
+</details>
 
 Your own presets go in `~/.config/remold/presets.toml` (`%APPDATA%\remold\presets.toml` on Windows). `remold presets --init` writes one with two examples. A preset with the id of a built-in one replaces it, and `extra_args` passes flags straight to the engine when you need one remold doesn't know.
 
@@ -219,7 +255,17 @@ max_px = 1600
 - Combine PDFs and images into one PDF, OCR for scanned PDFs, subtitles.
 - Your own converters in TOML, and running on a machine you pick from [drawer](https://github.com/nvrma/drawer).
 
-remold fits with [drawer](https://github.com/nvrma/drawer), which gets you onto a machine, and [rounds](https://github.com/nvrma/rounds), which shows what needs you there. Ideas and bugs are welcome in [issues](https://github.com/nvrma/remold/issues); see [CONTRIBUTING.md](CONTRIBUTING.md).
+Ideas and bugs are welcome in [issues](https://github.com/nvrma/remold/issues); see [CONTRIBUTING.md](CONTRIBUTING.md) to build and test it.
+
+## More terminal tools
+
+remold is one of three small, fast terminal apps that work the same way: one screen, mouse and keyboard, your terminal's own colours, on Linux, macOS and Windows.
+
+| | |
+|---|---|
+| **[drawer](https://github.com/nvrma/drawer)** | Your SSH machines, a live shell and their files on one screen. |
+| **[rounds](https://github.com/nvrma/rounds)** | What needs you across all your machines, with the fix one key away. |
+| **remold** | Convert and shrink any file, without touching the original. |
 
 ## License
 

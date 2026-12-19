@@ -131,29 +131,45 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// A terminal window as an SVG: every character placed on its own column,
-/// so the picture lines up whatever monospace font draws it.
-fn svg(buf: &Buffer, title: &str) -> String {
-    let (cw, ch, pad, bar) = (8.4f32, 18.0f32, 18.0f32, 30.0f32);
+const CW: f32 = 8.4;
+const CH: f32 = 18.0;
+const PAD: f32 = 18.0;
+const BAR: f32 = 30.0;
+
+fn size(buf: &Buffer) -> (f32, f32) {
     let a = buf.area;
-    let w = a.width as f32 * cw + pad * 2.0;
-    let h = a.height as f32 * ch + pad * 2.0 + bar;
-    let mut out = format!(
+    (a.width as f32 * CW + PAD * 2.0, a.height as f32 * CH + PAD * 2.0 + BAR)
+}
+
+/// The window around the screen: a dark card with the three dots.
+fn chrome(w: f32, h: f32, label: &str) -> String {
+    format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="{}">
 <rect width="{w}" height="{h}" rx="10" fill="{BG}"/>
 <rect x="0.5" y="0.5" width="{}" height="{}" rx="10" fill="none" stroke="#2a303b"/>
-<circle cx="20" cy="16" r="5.5" fill="#f7768e"/><circle cx="38" cy="16" r="5.5" fill="#e0af68"/><circle cx="56" cy="16" r="5.5" fill="#9ece6a"/>
-<text x="{}" y="20" fill="#979ba3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" text-anchor="middle">{}</text>
-<g font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14">
-"##,
-        esc(title),
+{DOTS}"##,
+        esc(label),
         w - 1.0,
         h - 1.0,
+    )
+}
+
+const DOTS: &str = r##"<circle cx="20" cy="16" r="5.5" fill="#f7768e"/><circle cx="38" cy="16" r="5.5" fill="#e0af68"/><circle cx="56" cy="16" r="5.5" fill="#9ece6a"/>
+"##;
+
+/// The window's title and every character of the screen, each placed on its
+/// own column so the picture lines up whatever monospace font draws it.
+fn screen(buf: &Buffer, title: &str) -> String {
+    let (w, _) = size(buf);
+    let mut out = format!(
+        r##"<text x="{}" y="20" fill="#979ba3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" text-anchor="middle">{}</text>
+<g font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14">
+"##,
         w / 2.0,
         esc(title)
     );
     for (y, row) in runs(buf).into_iter().enumerate() {
-        let top = bar + pad + y as f32 * ch;
+        let top = BAR + PAD + y as f32 * CH;
         let mut x = 0usize;
         for (text, l) in row {
             let n = text.chars().count();
@@ -164,16 +180,15 @@ fn svg(buf: &Buffer, title: &str) -> String {
             };
             if !bg.is_empty() {
                 out.push_str(&format!(
-                    r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{ch}" fill="{bg}"/>"#,
-                    pad + x as f32 * cw,
+                    r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{CH}" fill="{bg}"/>"#,
+                    PAD + x as f32 * CW,
                     top,
-                    n as f32 * cw
+                    n as f32 * CW
                 ));
             }
             if !text.trim().is_empty() {
                 let weight = if l.bold { r#" font-weight="700""# } else { "" };
                 let style = if l.italic { r#" font-style="italic""# } else { "" };
-                // Each character on its own column.
                 out.push_str(&format!(
                     r#"<text y="{:.1}" fill="{fg}"{weight}{style} xml:space="preserve">"#,
                     top + 13.5
@@ -182,7 +197,7 @@ fn svg(buf: &Buffer, title: &str) -> String {
                     if c != ' ' {
                         out.push_str(&format!(
                             r#"<tspan x="{:.1}">{}</tspan>"#,
-                            pad + (x + i) as f32 * cw,
+                            PAD + (x + i) as f32 * CW,
                             esc(&c.to_string())
                         ));
                     }
@@ -193,7 +208,45 @@ fn svg(buf: &Buffer, title: &str) -> String {
         }
         out.push('\n');
     }
-    out.push_str("</g>\n</svg>\n");
+    out.push_str("</g>\n");
+    out
+}
+
+/// A terminal window as an SVG.
+fn svg(buf: &Buffer, title: &str) -> String {
+    let (w, h) = size(buf);
+    format!("{}{}</svg>\n", chrome(w, h, title), screen(buf, title))
+}
+
+/// Several screens in one window, shown one after another and looping, for
+/// the top of the README. Each stays `hold` seconds and fades into the next.
+fn tour(frames: &[(Buffer, String)], label: &str, hold: f32) -> String {
+    let (w, h) = size(&frames[0].0);
+    let n = frames.len() as f32;
+    let total = hold * n;
+    let fade = 0.4 / total * 100.0;
+    let on = 100.0 / n;
+    let mut out = chrome(w, h, label);
+    // Without animation (a reader that has none), the first screen shows.
+    out.push_str(&format!(
+        "<style>.s{{opacity:0;animation:show {total}s infinite both}}.s0{{opacity:1}}\
+         @keyframes show{{0%{{opacity:0}}{fade:.2}%{{opacity:1}}{on:.2}%{{opacity:1}}{:.2}%{{opacity:0}}100%{{opacity:0}}}}\
+         @media (prefers-reduced-motion: reduce){{.s{{animation:none;opacity:0}}.s0{{opacity:1}}}}</style>\n",
+        on + fade
+    ));
+    for (i, (buf, title)) in frames.iter().enumerate() {
+        out.push_str(&format!(
+            "<g class=\"s s{i}\" style=\"animation-delay:{:.1}s\"><rect x=\"1\" y=\"1\" width=\"{}\" height=\"{}\" rx=\"9\" fill=\"{BG}\"/>\n",
+            i as f32 * hold,
+            w - 2.0,
+            h - 2.0
+        ));
+        // The title bar's dots stay; each screen brings its own title.
+        out.push_str(&screen(buf, title));
+        out.push_str("</g>\n");
+    }
+    out.push_str(DOTS);
+    out.push_str("</svg>\n");
     out
 }
 
@@ -204,10 +257,11 @@ fn draw(app: &App) -> Buffer {
     t.backend().buffer().clone()
 }
 
-fn save(dir: &Path, name: &str, title: &str, app: &App) {
+fn save(dir: &Path, name: &str, title: &str, app: &App) -> (Buffer, String) {
     let buf = draw(app);
     std::fs::write(dir.join(format!("{name}.svg")), svg(&buf, title)).unwrap();
     std::fs::write(dir.join(format!("{name}.json")), json(&buf)).unwrap();
+    (buf, title.to_string())
 }
 
 /// An engine set like a well-stocked Mac's.
@@ -334,7 +388,7 @@ fn capture() {
         app.picked.push(dir.join(n));
     }
     app.browser.sel = app.browser.entries.iter().position(|e| e.name == "Quarterly report.docx").unwrap();
-    save(&out, "files", "remold — ~/Pictures/trip", &app);
+    let files = save(&out, "files", "remold — ~/Pictures/trip", &app);
 
     // The plan.
     app.picked.clear();
@@ -352,10 +406,10 @@ fn capture() {
     app.note = None;
     app.screen = Screen::Plan;
     app.sel = 0;
-    save(&out, "plan", "remold — plan", &app);
+    let plan = save(&out, "plan", "remold — plan", &app);
     app.sel = 4;
     app.open_picker(PickKind::Format);
-    save(&out, "picker", "remold — format", &app);
+    let picker = save(&out, "picker", "remold — format", &app);
     app.popup = None;
     app.sel = 5;
     app.open_picker(PickKind::Preset);
@@ -391,12 +445,12 @@ fn capture() {
     };
     snapshot(&mut app, 2);
     app.sel = 2;
-    save(&out, "queue", "remold — converting", &app);
+    let queue = save(&out, "queue", "remold — converting", &app);
     snapshot(&mut app, 8);
     app.fake_running = false;
     app.finished_at = Some(Instant::now());
     app.sel = 2;
-    save(&out, "done", "remold — done", &app);
+    let done_ = save(&out, "done", "remold — done", &app);
 
     // Settings and keys.
     app.popup = Some(Popup::Settings(0));
@@ -406,4 +460,8 @@ fn capture() {
     save(&out, "help", "remold — keys and mouse", &app);
     app.popup = Some(Popup::Doctor);
     save(&out, "doctor", "remold — doctor", &app);
+
+    // The tour at the top of the README: pick, plan, convert, done.
+    let frames = [files, plan, picker, queue, done_];
+    std::fs::write(out.join("tour.svg"), tour(&frames, "remold: pick files, plan, convert", 3.2)).unwrap();
 }
