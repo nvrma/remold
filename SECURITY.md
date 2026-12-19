@@ -17,7 +17,7 @@ Once there's a fix, it ships in a new release, with credit to you if you'd like 
 Only the latest release gets security fixes. To update, run the install command again:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nvrma/remold/main/install.sh | sh
+curl -fsSL https://nakulv.com/remold/install.sh | sh
 ```
 
 ## What remold is designed to guarantee

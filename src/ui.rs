@@ -616,7 +616,7 @@ fn draw_queue(buf: &mut Buffer, app: &App, area: Rect) {
                     bytes(before),
                     bytes(after),
                     if saved > 0 {
-                        format!(" · {} saved ({})", bytes(saved), change(before, after))
+                        format!(" · {} saved ({:.0}%)", bytes(saved), saved as f64 / before as f64 * 100.0)
                     } else {
                         String::new()
                     },
@@ -1023,6 +1023,7 @@ mod tests {
         assert!(s.contains("3.1 MB → 612 KB") && s.contains("−80%"), "{s}");
         assert!(s.contains("no gain, so nothing was written"), "{s}");
         assert!(s.contains("Done, 1 didn't work"), "{s}");
+        assert!(s.contains("2.5 MB saved (80%)"), "{s}");
         assert!(s.contains("/x/IMG_2041.webp"), "{s}");
         assert!(s.contains("Your originals are untouched."), "{s}");
     }

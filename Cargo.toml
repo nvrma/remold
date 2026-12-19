@@ -7,6 +7,7 @@ description = "Convert and shrink images, video, audio and PDFs from one termina
 authors = ["Nakul Verma"]
 license = "MIT"
 repository = "https://github.com/nvrma/remold"
+homepage = "https://nakulv.com/remold/"
 readme = "README.md"
 keywords = ["tui", "ffmpeg", "converter", "compression", "image"]
 categories = ["command-line-utilities", "multimedia"]

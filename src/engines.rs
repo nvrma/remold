@@ -451,7 +451,7 @@ impl Engines {
                 Cap { what: "oxipng", ok: self.oxipng.is_some() },
                 Cap { what: "jpegoptim", ok: self.jpegoptim.is_some() },
             ],
-            note: "optional: squeeze PNG and JPG a little more, losslessly".into(),
+            note: "optional: a little smaller PNG and JPG, losslessly".into(),
             install: self.install(&want),
         });
         rows

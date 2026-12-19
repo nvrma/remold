@@ -8,7 +8,7 @@
 [![Release](https://img.shields.io/github/v/release/nvrma/remold?sort=semver)](https://github.com/nvrma/remold/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Releases](https://github.com/nvrma/remold/releases) · [Changelog](CHANGELOG.md)
+[Website & docs](https://nakulv.com/remold/) · [Releases](https://github.com/nvrma/remold/releases) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -45,7 +45,7 @@ remold is one screen in your terminal. Pick the files, pick an outcome (*Web ima
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/nvrma/remold/main/install.sh | sh
+curl -fsSL https://nakulv.com/remold/install.sh | sh
 ```
 
 The script downloads the prebuilt binary for your system (Linux or macOS, x86_64 or ARM64), checks its SHA-256 checksum and installs it to `~/.local/bin`, with no `sudo`. Set `REMOLD_INSTALL_DIR` to put it somewhere else. You can [read the script first](install.sh).
