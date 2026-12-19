@@ -1,0 +1,31 @@
+[package]
+name = "remold"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Convert and shrink images, video, audio and PDFs from one terminal screen, without ever touching the originals"
+authors = ["Nakul Verma"]
+license = "MIT"
+repository = "https://github.com/nvrma/remold"
+readme = "README.md"
+keywords = ["tui", "ffmpeg", "converter", "compression", "image"]
+categories = ["command-line-utilities", "multimedia"]
+exclude = [".github/"]
+
+[dependencies]
+anyhow = "1.0"
+crossterm = "0.29"
+infer = "0.19"
+libc = "0.2"
+ratatui = "0.30"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.9"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
