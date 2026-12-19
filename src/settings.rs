@@ -41,12 +41,22 @@ impl Out {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     pub out: Out,
     /// Jobs at once; 0 picks for you (half the cores, at most 4).
     pub jobs: usize,
+    /// Ring the terminal's bell when a batch that took a while is done.
+    pub bell: bool,
+    /// List files whose names start with a dot.
+    pub hidden: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { out: Out::Beside, jobs: 0, bell: true, hidden: false }
+    }
 }
 
 pub fn config_dir() -> Option<PathBuf> {
@@ -78,7 +88,12 @@ impl Settings {
             s.out = Out::Beside;
         }
         let text = toml::to_string(&s).map_err(std::io::Error::other)?;
-        std::fs::write(f, format!("# remold settings. out = \"beside\" or \"folder\"; jobs = 0 picks for you.\n{text}"))
+        std::fs::write(
+            f,
+            format!(
+                "# remold settings. out = \"beside\" or \"folder\"; jobs = 0 picks for you.\n# Change them in remold with , (comma).\n{text}"
+            ),
+        )
     }
 
     pub fn jobs(&self) -> usize {
@@ -135,9 +150,11 @@ mod tests {
 
     #[test]
     fn settings_read_back_what_was_written() {
-        let s = Settings { out: Out::Folder, jobs: 3 };
+        let s = Settings { out: Out::Folder, jobs: 3, bell: false, hidden: true };
         let text = toml::to_string(&s).unwrap();
-        assert_eq!(text.trim(), "out = \"folder\"\njobs = 3");
+        assert_eq!(text.trim(), "out = \"folder\"\njobs = 3\nbell = false\nhidden = true");
+        // Older files without the newer settings keep their defaults.
+        assert!(toml::from_str::<Settings>("out = \"folder\"").unwrap().bell);
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), s);
         assert_eq!(toml::from_str::<Settings>("").unwrap(), Settings::default());
         assert!((1..=4).contains(&Settings::default().jobs()));

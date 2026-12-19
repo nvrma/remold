@@ -78,6 +78,8 @@ pub struct Pick {
     /// Why it can't run here, if it can't.
     pub missing: Option<String>,
     pub current: bool,
+    /// What choosing it would make, for its size estimate.
+    pub recipe: Option<Recipe>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,12 +92,31 @@ pub struct Picker {
 #[derive(Debug, Clone)]
 pub enum Popup {
     Help,
+    /// Your settings, with the row that's selected.
+    Settings(usize),
     Doctor,
     /// Stop what's running and quit?
     Quit,
     /// The details of one item, by its place in the list.
     Log(usize),
     Picker(Picker),
+}
+
+/// A part of a plan row that does something of its own when clicked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cell {
+    Target,
+    Preset,
+    Remove,
+}
+
+/// A list with a scroll bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum List {
+    Files,
+    Plan,
+    Queue,
+    Popup,
 }
 
 /// What a click on part of the screen does. The drawing code marks these
@@ -110,6 +131,29 @@ pub enum Act {
     Pick(usize),
     /// Inside a popup, where a click does nothing.
     Card,
+    /// A step in the header: go to that screen.
+    Go(Screen),
+    /// A folder in the path: go up this many folders.
+    Up(usize),
+    /// A kind of file to list, or all of them.
+    Only(Option<Family>),
+    /// Part of a plan row.
+    Cell(usize, Cell),
+    /// Stop this file in the queue.
+    Stop(usize),
+    /// A scroll bar: a click jumps to that place in the list.
+    Track(List),
+    /// A step of the first-run setup.
+    SetupStep(usize),
+}
+
+/// How a note at the bottom of the screen reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Info,
+    Good,
+    Warn,
+    Bad,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -148,7 +192,19 @@ pub struct App {
     /// The last recipe you chose for each kind of file, for the next ones.
     chosen: HashMap<Family, Recipe>,
     pub note: Option<(String, Instant)>,
+    pub tone: Tone,
     pub quit: bool,
+    /// Where the mouse is, so what's under it can light up.
+    pub hover: Option<(u16, u16)>,
+    /// A drag across the file list ticks (or unticks) every row it passes.
+    drag: Option<bool>,
+    /// Typing a filter for the file list (after `/`).
+    pub typing: bool,
+    /// How far a long popup has scrolled, and how far it can (set as it's drawn).
+    pub scroll: std::cell::Cell<usize>,
+    pub scroll_max: std::cell::Cell<usize>,
+    /// The terminal's title, as last set.
+    pub title: String,
     pub hits: RefCell<Vec<Hit>>,
     pub started: Instant,
     last_click: Option<(Instant, Act)>,
@@ -160,6 +216,7 @@ pub struct App {
 impl App {
     pub fn new(dir: &Path, engines: Engines, settings: Settings, out: Out) -> Self {
         let (presets, preset_warn) = preset::load();
+        let browser = Browser::open_with(dir, settings.hidden);
         App {
             screen: Screen::Files,
             popup: None,
@@ -169,7 +226,7 @@ impl App {
             preset_warn,
             settings,
             out,
-            browser: Browser::open(dir),
+            browser,
             picked: vec![],
             items: vec![],
             sel: 0,
@@ -180,7 +237,14 @@ impl App {
             asked: Default::default(),
             chosen: HashMap::new(),
             note: None,
+            tone: Tone::Info,
             quit: false,
+            hover: None,
+            drag: None,
+            typing: false,
+            scroll: Default::default(),
+            scroll_max: Default::default(),
+            title: String::new(),
             hits: RefCell::new(vec![]),
             started: Instant::now(),
             last_click: None,
@@ -211,6 +275,17 @@ impl App {
 
     pub fn say(&mut self, s: impl Into<String>) {
         self.note = Some((s.into(), Instant::now()));
+        self.tone = Tone::Info;
+    }
+
+    pub fn tell(&mut self, tone: Tone, s: impl Into<String>) {
+        self.say(s);
+        self.tone = tone;
+    }
+
+    /// Is the mouse over this area?
+    pub fn hovered(&self, r: Rect) -> bool {
+        self.hover.is_some_and(|(x, y)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())
     }
 
     pub fn hit(&self, area: Rect, act: Act, popup: bool) {
@@ -354,8 +429,20 @@ impl App {
                 }
             }
         }
-        if self.finished_at.is_none() && self.screen == Screen::Queue && !self.running() {
-            self.finished_at = Some(Instant::now());
+        if self.finished_at.is_none() && self.runner.is_some() && !self.running() {
+            let now = Instant::now();
+            self.finished_at = Some(now);
+            let long = self.run_started.is_some_and(|s| now.duration_since(s) >= Duration::from_secs(10));
+            if long && self.settings.bell {
+                ring();
+            }
+            let failed =
+                self.items.iter().filter(|i| matches!(i.state, ItemState::Finished(Outcome::Failed { .. }))).count();
+            if failed > 0 {
+                self.tell(Tone::Warn, format!("Finished; {failed} didn't work. enter shows why, r tries again."));
+            } else if self.items.iter().any(|i| matches!(i.state, ItemState::Finished(Outcome::Done { .. }))) {
+                self.tell(Tone::Good, "All done. o opens the folder, y copies a path, n starts a new batch.");
+            }
         }
     }
 
@@ -479,24 +566,26 @@ impl App {
                         value: PickValue::Preset(p.id.clone()),
                         missing: route::check(it.kind, &r, &self.engines, &it.path).err().map(|m| m.why),
                         current: it.recipe.preset == p.id,
+                        recipe: Some(r),
                     }
                 })
                 .collect(),
-            PickKind::Format => Target::for_family(fam)
-                .iter()
+            PickKind::Format => Target::for_kind(it.kind)
+                .into_iter()
                 .map(|t| {
-                    let r = Recipe::custom(*t, fam);
-                    let label = if fam == Family::Pdf && matches!(t, Target::Png | Target::Jpg) {
-                        format!("{} pages", t.name())
-                    } else {
-                        t.name().to_string()
+                    let r = Recipe::custom(t, fam);
+                    let label = match (fam, t) {
+                        (Family::Pdf, Target::Png | Target::Jpg) => format!("{} pages", t.name()),
+                        (Family::Slides, Target::Png | Target::Jpg) => format!("{} slides", t.name()),
+                        _ => t.name().to_string(),
                     };
                     Pick {
                         label,
                         about: t.about(fam).into(),
-                        value: PickValue::Format(*t),
+                        value: PickValue::Format(t),
                         missing: route::check(it.kind, &r, &self.engines, &it.path).err().map(|m| m.why),
-                        current: it.recipe.target == *t,
+                        current: it.recipe.target == t,
+                        recipe: Some(r),
                     }
                 })
                 .collect(),
@@ -616,18 +705,26 @@ impl App {
             self.popup_key(p, k.code);
             return;
         }
+        if self.typing && self.screen == Screen::Files {
+            self.filter_key(k.code);
+            return;
+        }
         match k.code {
             KeyCode::Char('?') => {
-                self.popup = Some(Popup::Help);
+                self.open(Popup::Help);
+                return;
+            }
+            KeyCode::Char(',') => {
+                self.open(Popup::Settings(0));
                 return;
             }
             KeyCode::Char('d') if self.screen != Screen::Queue || !self.running() => {
-                self.popup = Some(Popup::Doctor);
+                self.open(Popup::Doctor);
                 return;
             }
             KeyCode::Char('q') => {
                 if self.running() {
-                    self.popup = Some(Popup::Quit);
+                    self.open(Popup::Quit);
                 } else {
                     self.quit = true;
                 }
@@ -640,6 +737,11 @@ impl App {
             Screen::Plan => self.plan_key(k.code),
             Screen::Queue => self.queue_key(k.code),
         }
+    }
+
+    fn open(&mut self, p: Popup) {
+        self.scroll.set(0);
+        self.popup = Some(p);
     }
 
     fn move_sel(sel: &mut usize, len: usize, code: KeyCode) -> bool {
@@ -659,6 +761,46 @@ impl App {
         true
     }
 
+    /// Keys while typing a filter: letters narrow the list, enter or an
+    /// arrow goes back to the list, esc clears it.
+    fn filter_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Char(c) => {
+                self.browser.filter.push(c);
+                self.browser.apply();
+            }
+            KeyCode::Backspace => {
+                if self.browser.filter.pop().is_none() {
+                    self.typing = false;
+                }
+                self.browser.apply();
+            }
+            KeyCode::Esc => {
+                self.typing = false;
+                self.browser.filter.clear();
+                self.browser.apply();
+            }
+            KeyCode::Enter | KeyCode::Tab => self.typing = false,
+            KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown => {
+                self.typing = false;
+                self.files_key(code);
+            }
+            _ => {}
+        }
+        self.look();
+    }
+
+    /// The next kind of file to list on its own, then all of them again.
+    fn cycle_only(&mut self) {
+        let kinds: Vec<Family> = self.browser.counts.iter().map(|(f, _)| *f).collect();
+        self.browser.only = match self.browser.only {
+            None => kinds.first().copied(),
+            Some(f) => kinds.iter().position(|k| *k == f).and_then(|i| kinds.get(i + 1)).copied(),
+        };
+        self.browser.apply();
+        self.look();
+    }
+
     fn files_key(&mut self, code: KeyCode) {
         let len = self.browser.entries.len();
         if Self::move_sel(&mut self.browser.sel, len, code) {
@@ -667,12 +809,7 @@ impl App {
         }
         let cur = self.browser.entries.get(self.browser.sel).cloned();
         match code {
-            KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace => {
-                if let Some(up) = self.browser.dir.parent().map(Path::to_path_buf) {
-                    self.browser.enter(&up);
-                    self.look();
-                }
-            }
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::Backspace => self.up(1),
             KeyCode::Right | KeyCode::Char('l') if cur.as_ref().is_some_and(|e| e.is_dir) => {
                 self.browser.enter(&cur.unwrap().path);
                 self.look();
@@ -716,15 +853,55 @@ impl App {
                 if !self.picked.is_empty() || !self.items.is_empty() {
                     self.go_plan();
                 } else {
-                    self.say("Pick a file first: space ticks it, a ticks all here.");
+                    self.say("Pick a file first: space or a click ticks it, a ticks all here.");
+                }
+            }
+            KeyCode::Char('/') => {
+                self.typing = true;
+            }
+            KeyCode::Char('f') => self.cycle_only(),
+            KeyCode::Char('.') => {
+                self.settings.hidden = !self.settings.hidden;
+                self.browser.hidden = self.settings.hidden;
+                self.browser.reload();
+                let _ = self.settings.save();
+                self.say(if self.settings.hidden { "Showing hidden files." } else { "Hiding hidden files." });
+            }
+            KeyCode::Char('~') => {
+                if let Some(h) = std::env::var_os("HOME") {
+                    self.browser.enter(Path::new(&h));
+                    self.look();
                 }
             }
             KeyCode::Char('r') => {
                 self.browser.reload();
                 self.say("Read the folder again.");
             }
-            KeyCode::Esc if !self.picked.is_empty() => self.picked.clear(),
+            KeyCode::Esc if !self.browser.filter.is_empty() || self.browser.only.is_some() => {
+                self.browser.filter.clear();
+                self.browser.only = None;
+                self.browser.apply();
+            }
+            KeyCode::Esc if !self.picked.is_empty() => {
+                self.picked.clear();
+                self.say("Unticked everything.");
+            }
             _ => {}
+        }
+    }
+
+    /// Go up `n` folders.
+    fn up(&mut self, n: usize) {
+        let mut d = self.browser.dir.clone();
+        for _ in 0..n {
+            match d.parent() {
+                Some(p) => d = p.to_path_buf(),
+                None => break,
+            }
+        }
+        if d != self.browser.dir {
+            self.browser.enter(&d);
+            self.look();
         }
     }
 
@@ -736,6 +913,45 @@ impl App {
         }
     }
 
+    fn set_pick(&mut self, p: &Path, on: bool) {
+        let has = self.picked.iter().any(|x| x == p);
+        if on && !has {
+            self.picked.push(p.to_path_buf());
+        } else if !on && has {
+            self.picked.retain(|x| x != p);
+        }
+    }
+
+    fn nudge(&mut self, up: bool) {
+        if let Some(it) = self.items.get_mut(self.sel) {
+            let fam = it.kind.family;
+            if it.recipe.nudge(up, fam) {
+                if it.recipe.preset != "custom" && !it.recipe.preset_name.ends_with("(changed)") {
+                    it.recipe.preset_name = format!("{} (changed)", it.recipe.preset_name);
+                }
+                let r = it.recipe.clone();
+                self.chosen.insert(fam, r);
+            } else {
+                let t = it.recipe.target.name();
+                self.say(format!("{t} has no quality to change."));
+            }
+        }
+    }
+
+    fn drop_item(&mut self, i: usize) {
+        if i < self.items.len() {
+            let name = self.items[i].name();
+            self.items.remove(i);
+            self.sel = self.sel.min(self.items.len().saturating_sub(1));
+            if self.items.is_empty() {
+                self.screen = Screen::Files;
+                self.say("The plan is empty: pick some files.");
+            } else {
+                self.say(format!("Dropped {name} from the plan; the file itself is untouched."));
+            }
+        }
+    }
+
     fn plan_key(&mut self, code: KeyCode) {
         if Self::move_sel(&mut self.sel, self.items.len(), code) {
             return;
@@ -744,22 +960,8 @@ impl App {
             KeyCode::Enter | KeyCode::Char('s') => self.start(),
             KeyCode::Char('p') => self.open_picker(PickKind::Preset),
             KeyCode::Char('t') | KeyCode::Char('f') => self.open_picker(PickKind::Format),
-            KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Char('-') | KeyCode::Char('_') => {
-                let up = matches!(code, KeyCode::Char('+') | KeyCode::Char('='));
-                if let Some(it) = self.items.get_mut(self.sel) {
-                    let fam = it.kind.family;
-                    if it.recipe.nudge(up, fam) {
-                        if it.recipe.preset != "custom" && !it.recipe.preset_name.ends_with("(changed)") {
-                            it.recipe.preset_name = format!("{} (changed)", it.recipe.preset_name);
-                        }
-                        let r = it.recipe.clone();
-                        self.chosen.insert(fam, r);
-                    } else {
-                        let t = it.recipe.target.name();
-                        self.say(format!("{t} has no quality setting."));
-                    }
-                }
-            }
+            KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Right => self.nudge(true),
+            KeyCode::Char('-') | KeyCode::Char('_') | KeyCode::Left => self.nudge(false),
             KeyCode::Char('m') => {
                 if let Some(it) = self.items.get_mut(self.sel).filter(|i| i.kind.family == Family::Image) {
                     it.recipe.keep_metadata = !it.recipe.keep_metadata;
@@ -769,19 +971,13 @@ impl App {
                         "Removing metadata and location."
                     };
                     self.say(words);
+                } else {
+                    self.say("Only photos have metadata to keep or remove.");
                 }
             }
             KeyCode::Char('o') => self.toggle_out(),
-            KeyCode::Char('x') | KeyCode::Delete => {
-                if self.sel < self.items.len() {
-                    self.items.remove(self.sel);
-                    self.sel = self.sel.min(self.items.len().saturating_sub(1));
-                    if self.items.is_empty() {
-                        self.screen = Screen::Files;
-                    }
-                }
-            }
-            KeyCode::Esc | KeyCode::Left | KeyCode::Char('a') | KeyCode::Tab => {
+            KeyCode::Char('x') | KeyCode::Delete | KeyCode::Backspace => self.drop_item(self.sel),
+            KeyCode::Esc | KeyCode::Char('a') | KeyCode::Tab => {
                 self.screen = Screen::Files;
                 self.look();
             }
@@ -797,42 +993,112 @@ impl App {
         match code {
             KeyCode::Enter => {
                 if self.sel < self.items.len() {
-                    self.popup = Some(Popup::Log(self.sel));
+                    self.open(Popup::Log(self.sel));
                 }
             }
-            KeyCode::Char('x') if running => {
-                if let (Some(r), Some(it)) = (&self.runner, self.items.get(self.sel)) {
-                    if matches!(it.state, ItemState::Finished(_)) {
-                        self.say("That one's finished.");
-                    } else {
-                        r.cancel(it.id);
-                    }
-                }
-            }
+            KeyCode::Char('x') if running => self.stop(self.sel),
             KeyCode::Char('X') if running => {
                 if let Some(r) = &self.runner {
                     r.cancel_all();
                 }
-                self.say("Stopping everything. Unfinished files are removed.");
+                self.tell(Tone::Warn, "Stopping everything. Unfinished files are removed.");
             }
+            KeyCode::Char('y') => self.copy_output(),
+            KeyCode::Char('o') => self.show_output(),
             KeyCode::Char('n') | KeyCode::Esc if !running => self.new_batch(),
             KeyCode::Char('r') if !running => self.try_again(),
             _ => {}
         }
     }
 
+    fn stop(&mut self, i: usize) {
+        if let (Some(r), Some(it)) = (&self.runner, self.items.get(i)) {
+            if matches!(it.state, ItemState::Finished(_)) {
+                self.say("That one's finished.");
+            } else {
+                r.cancel(it.id);
+                let n = it.name();
+                self.tell(Tone::Warn, format!("Stopping {n}."));
+            }
+        }
+    }
+
+    /// The selected result's path, or why there isn't one.
+    fn output(&self) -> Option<PathBuf> {
+        match self.items.get(self.sel).map(|i| &i.state) {
+            Some(ItemState::Finished(Outcome::Done { output, .. })) => Some(output.clone()),
+            _ => None,
+        }
+    }
+
+    /// Put the result's path on the clipboard, through the terminal (OSC
+    /// 52), which works over SSH too.
+    fn copy_output(&mut self) {
+        match self.output() {
+            Some(p) => {
+                copy(&p.to_string_lossy());
+                self.tell(Tone::Good, format!("Copied {}", crate::settings::tilde(&p)));
+            }
+            None => self.say("Pick a finished file to copy its path."),
+        }
+    }
+
+    /// Open the folder that holds the result, in the file manager.
+    fn show_output(&mut self) {
+        let Some(p) = self.output() else {
+            self.say("Pick a finished file to show it in its folder.");
+            return;
+        };
+        let dir = if p.is_dir() { p.clone() } else { p.parent().map(Path::to_path_buf).unwrap_or_default() };
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else if cfg!(windows) {
+            "explorer"
+        } else {
+            "xdg-open"
+        };
+        let ok = std::process::Command::new(opener)
+            .arg(&dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok();
+        if ok {
+            self.tell(Tone::Good, format!("Opened {}", crate::settings::tilde(&dir)));
+        } else {
+            self.tell(Tone::Warn, "There's no file manager here: y copies the path instead.");
+        }
+    }
+
+    /// How many lines a popup has, to stop scrolling past its end.
+    fn popup_scroll(&mut self, down: bool) {
+        let s = self.scroll.get();
+        self.scroll.set(if down { (s + 1).min(self.scroll_max.get()) } else { s.saturating_sub(1) });
+    }
+
     fn popup_key(&mut self, p: Popup, code: KeyCode) {
         match p {
-            Popup::Help | Popup::Log(_) => {
-                if matches!(code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('?')) {
-                    self.popup = None;
-                }
-            }
+            Popup::Help | Popup::Log(_) => match code {
+                KeyCode::Down | KeyCode::Char('j') => self.popup_scroll(true),
+                KeyCode::Up | KeyCode::Char('k') => self.popup_scroll(false),
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('?') => self.popup = None,
+                _ => {}
+            },
+            Popup::Settings(sel) => self.settings_key(sel, code),
             Popup::Doctor => match code {
                 KeyCode::Char('r') => {
                     self.engines = Arc::new(Engines::detect());
-                    self.say("Checked again.");
+                    self.tell(Tone::Good, "Checked again.");
                 }
+                KeyCode::Char('y') => {
+                    if let Some(all) = self.engines.install_all() {
+                        copy(&all);
+                        self.tell(Tone::Good, "Copied the install line.");
+                    }
+                }
+                KeyCode::Down | KeyCode::Char('j') => self.popup_scroll(true),
+                KeyCode::Up | KeyCode::Char('k') => self.popup_scroll(false),
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('d') => self.popup = None,
                 _ => {}
             },
@@ -847,19 +1113,68 @@ impl App {
                     return;
                 }
                 match code {
-                    KeyCode::Enter | KeyCode::Char('a') => {
-                        let Some(choice) = pk.items.get(pk.sel) else { return };
-                        if let Some(m) = &choice.missing {
-                            self.say(format!("Can't here: {m}. d shows how to add it."));
-                            return;
-                        }
-                        let v = choice.value.clone();
-                        self.apply_pick(&v, code == KeyCode::Char('a'));
-                    }
+                    KeyCode::Enter | KeyCode::Char('a') => self.choose(&pk, pk.sel, code == KeyCode::Char('a')),
                     KeyCode::Esc | KeyCode::Char('q') => self.popup = None,
                     _ => {}
                 }
             }
+        }
+    }
+
+    fn choose(&mut self, pk: &Picker, i: usize, all: bool) {
+        let Some(choice) = pk.items.get(i) else { return };
+        if let Some(m) = &choice.missing {
+            self.tell(Tone::Warn, format!("Can't here: {m}. d shows how to add it."));
+            self.popup = Some(Popup::Picker(Picker { sel: i, ..pk.clone() }));
+            return;
+        }
+        let v = choice.value.clone();
+        self.apply_pick(&v, all);
+    }
+
+    pub const SETTINGS: usize = 5;
+
+    fn settings_key(&mut self, sel: usize, code: KeyCode) {
+        let mut sel = sel;
+        if Self::move_sel(&mut sel, Self::SETTINGS, code) {
+            self.popup = Some(Popup::Settings(sel));
+            return;
+        }
+        match code {
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right | KeyCode::Char('l') => self.change_setting(sel, true),
+            KeyCode::Left | KeyCode::Char('h') => self.change_setting(sel, false),
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char(',') => self.popup = None,
+            _ => {}
+        }
+    }
+
+    /// Change setting `i`, forward or back, and keep it.
+    pub fn change_setting(&mut self, i: usize, fwd: bool) {
+        match i {
+            0 => {
+                self.toggle_out();
+                return;
+            }
+            1 => {
+                // 0 is "pick for me".
+                let n = self.settings.jobs as i32 + if fwd { 1 } else { -1 };
+                self.settings.jobs = n.rem_euclid(9) as usize;
+            }
+            2 => self.settings.bell = !self.settings.bell,
+            3 => {
+                self.settings.hidden = !self.settings.hidden;
+                self.browser.hidden = self.settings.hidden;
+                self.browser.reload();
+            }
+            _ => {
+                self.popup = None;
+                self.setup = Some(Setup::new(&self.out));
+                return;
+            }
+        }
+        match self.settings.save() {
+            Ok(()) => self.tell(Tone::Good, "Saved."),
+            Err(e) => self.tell(Tone::Bad, format!("Couldn't save the settings: {e}")),
         }
     }
 
@@ -868,10 +1183,19 @@ impl App {
             |h: &Hit| m.column >= h.area.x && m.column < h.area.right() && m.row >= h.area.y && m.row < h.area.bottom();
         let popup = self.popup.is_some();
         let hit = self.hits.borrow().iter().rev().find(|h| at(h) && (h.popup || !popup)).copied();
+        self.hover = Some((m.column, m.row));
         match m.kind {
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
-                let code = if matches!(m.kind, MouseEventKind::ScrollDown) { KeyCode::Down } else { KeyCode::Up };
-                self.key(KeyEvent::new(code, KeyModifiers::NONE));
+                let down = matches!(m.kind, MouseEventKind::ScrollDown);
+                match &self.popup {
+                    Some(Popup::Help | Popup::Doctor | Popup::Log(_)) => self.popup_scroll(down),
+                    _ => {
+                        let code = if down { KeyCode::Down } else { KeyCode::Up };
+                        let typing = std::mem::replace(&mut self.typing, false);
+                        self.key(KeyEvent::new(code, KeyModifiers::NONE));
+                        self.typing = typing && self.popup.is_none();
+                    }
+                }
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 let Some(h) = hit else {
@@ -884,33 +1208,128 @@ impl App {
                 let double =
                     self.last_click.is_some_and(|(t, a)| a == h.act && t.elapsed() < Duration::from_millis(400));
                 self.last_click = Some((Instant::now(), h.act));
+                if let Act::Track(list) = h.act {
+                    self.track(list, h.area, m.row);
+                    return;
+                }
                 self.click(h.act, double);
             }
+            MouseEventKind::Down(MouseButton::Right) => {
+                // A right click on a plan row opens its formats; elsewhere it
+                // closes a popup.
+                if popup {
+                    if !matches!(self.popup, Some(Popup::Quit)) {
+                        self.popup = None;
+                    }
+                    return;
+                }
+                if let Some(Hit { act: Act::Row(i) | Act::Cell(i, _), .. }) = hit
+                    && self.screen == Screen::Plan
+                    && self.setup.is_none()
+                {
+                    self.sel = i;
+                    self.open_picker(PickKind::Format);
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) => match hit.map(|h| h.act) {
+                Some(Act::Track(list)) => {
+                    if let Some(h) = hit {
+                        self.track(list, h.area, m.row);
+                    }
+                }
+                Some(Act::Row(i)) if self.screen == Screen::Files && !popup && self.setup.is_none() => {
+                    if let (Some(on), Some(e)) = (self.drag, self.browser.entries.get(i).cloned())
+                        && !e.is_dir
+                    {
+                        self.set_pick(&e.path, on);
+                        self.browser.sel = i;
+                    }
+                }
+                _ => {}
+            },
+            MouseEventKind::Up(_) => self.drag = None,
             _ => {}
+        }
+    }
+
+    /// A click or drag on a scroll bar: jump to that place in the list.
+    fn track(&mut self, list: List, area: Rect, row: u16) {
+        let frac = (row.saturating_sub(area.y)) as f32 / (area.height.max(2) - 1) as f32;
+        let to = |len: usize| ((frac.clamp(0.0, 1.0) * len.saturating_sub(1) as f32).round()) as usize;
+        match list {
+            List::Files => {
+                self.browser.sel = to(self.browser.entries.len());
+                self.look();
+            }
+            List::Plan | List::Queue => self.sel = to(self.items.len()),
+            List::Popup => match &mut self.popup {
+                Some(Popup::Picker(pk)) => pk.sel = to(pk.items.len()),
+                Some(_) => self.scroll.set(to(self.scroll_max.get() + 1)),
+                None => {}
+            },
         }
     }
 
     fn click(&mut self, act: Act, double: bool) {
         match act {
             Act::Key(code) => self.key(KeyEvent::new(code, KeyModifiers::NONE)),
-            Act::Card => {}
+            Act::Card | Act::Track(_) => {}
+            Act::Go(s) => match s {
+                Screen::Files => {
+                    self.popup = None;
+                    self.screen = Screen::Files;
+                    self.look();
+                }
+                Screen::Plan if !self.items.is_empty() || !self.picked.is_empty() => {
+                    if self.screen == Screen::Queue && !self.running() {
+                        self.try_again();
+                        if self.screen != Screen::Plan {
+                            self.screen = Screen::Plan;
+                        }
+                    } else if self.screen != Screen::Queue {
+                        self.go_plan();
+                    }
+                }
+                Screen::Queue if self.runner.is_some() => self.screen = Screen::Queue,
+                _ => {}
+            },
+            Act::Up(n) => self.up(n),
+            Act::Only(f) => {
+                self.browser.only = if self.browser.only == f { None } else { f };
+                self.browser.apply();
+                self.look();
+            }
+            Act::Cell(i, cell) => {
+                self.sel = i;
+                match cell {
+                    Cell::Target => self.open_picker(PickKind::Format),
+                    Cell::Preset => self.open_picker(PickKind::Preset),
+                    Cell::Remove => self.drop_item(i),
+                }
+            }
+            Act::Stop(i) => {
+                self.sel = i;
+                self.stop(i);
+            }
+            Act::SetupStep(n) => crate::onboarding::go(self, n),
             Act::Pick(i) => {
                 if self.setup.is_some() {
                     crate::onboarding::pick(self, i);
-                } else if let Some(Popup::Picker(mut pk)) = self.popup.clone() {
-                    pk.sel = i;
-                    if pk.items.get(i).is_some_and(|c| c.missing.is_none()) {
-                        let v = pk.items[i].value.clone();
-                        self.apply_pick(&v, false);
-                    } else {
-                        self.popup = Some(Popup::Picker(pk));
+                } else if let Some(Popup::Settings(_)) = self.popup {
+                    self.popup = Some(Popup::Settings(i));
+                    self.change_setting(i, true);
+                    if self.setup.is_none() && self.popup.is_some() {
+                        self.popup = Some(Popup::Settings(i));
                     }
+                } else if let Some(Popup::Picker(pk)) = self.popup.clone() {
+                    self.choose(&pk, i, false);
                 }
             }
             Act::Row(i) => match self.screen {
                 Screen::Files => {
                     let again = self.browser.sel == i;
                     self.browser.sel = i;
+                    self.typing = false;
                     self.look();
                     if let Some(e) = self.browser.entries.get(i).cloned() {
                         if e.is_dir && (again || double) {
@@ -918,6 +1337,7 @@ impl App {
                             self.look();
                         } else if !e.is_dir {
                             self.toggle_pick(&e.path);
+                            self.drag = Some(self.picked.contains(&e.path));
                         }
                     }
                 }
@@ -932,10 +1352,43 @@ impl App {
                     let again = self.sel == i;
                     self.sel = i;
                     if again || double {
-                        self.popup = Some(Popup::Log(i));
+                        self.open(Popup::Log(i));
                     }
                 }
             },
+        }
+    }
+
+    /// How far the whole batch is, 0 to 1: each running file counts for
+    /// what it's done so far.
+    pub fn progress(&self) -> f32 {
+        let part: f32 = self
+            .items
+            .iter()
+            .map(|i| match &i.state {
+                ItemState::Finished(_) => 1.0,
+                ItemState::Running { frac: Some(f), .. } => *f,
+                _ => 0.0,
+            })
+            .sum();
+        part / self.items.len().max(1) as f32
+    }
+
+    /// Every finished file was media being made smaller, so "saved" means
+    /// something.
+    pub fn media_only(&self) -> bool {
+        self.items.iter().all(|i| !i.kind.family.is_office() && i.recipe.target != Target::Txt)
+    }
+
+    /// The terminal's title: how the batch is going, so it shows in a tab.
+    pub fn title_now(&self) -> String {
+        if self.running() {
+            let done = self.items.iter().filter(|i| matches!(i.state, ItemState::Finished(_))).count();
+            format!("remold · {:.0}% · {done} of {}", self.progress() * 100.0, self.items.len())
+        } else if self.screen == Screen::Queue && self.runner.is_some() {
+            "remold · done".into()
+        } else {
+            "remold".into()
         }
     }
 
@@ -965,6 +1418,57 @@ fn spawn_input(tx: Sender<Msg>) {
             }
         }
     });
+}
+
+fn ring() {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let _ = out.write_all(b"\x07");
+    let _ = out.flush();
+}
+
+/// Set the terminal's title (and remember the one it had: push and pop are
+/// xterm's, and terminals without them ignore them).
+pub fn title(t: &str) {
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle(t));
+}
+
+pub fn push_title() {
+    use std::io::Write;
+    let _ = std::io::stdout().write_all(b"\x1b[22;0t");
+}
+
+pub fn pop_title() {
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let _ = out.write_all(b"\x1b[23;0t");
+    let _ = out.flush();
+}
+
+/// Put text on the clipboard through the terminal (OSC 52): it works over
+/// SSH, and terminals that don't allow it ignore it.
+pub fn copy(text: &str) {
+    use std::io::Write;
+    let b64 = base64(text.as_bytes());
+    let mut out = std::io::stdout();
+    let _ = write!(out, "\x1b]52;c;{b64}\x07");
+    let _ = out.flush();
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                s.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                s.push('=');
+            }
+        }
+    }
+    s
 }
 
 static MOUSE: AtomicBool = AtomicBool::new(false);
@@ -997,6 +1501,11 @@ pub fn run(terminal: &mut DefaultTerminal, mut app: App) -> anyhow::Result<()> {
     }
     let mut last_tick = Instant::now();
     loop {
+        let t = app.title_now();
+        if t != app.title {
+            title(&t);
+            app.title = t;
+        }
         app.hits.borrow_mut().clear();
         terminal.draw(|f| crate::ui::draw(f, &app))?;
         match rx.recv_timeout(Duration::from_millis(90)) {
@@ -1064,6 +1573,15 @@ pub(crate) mod tests {
     pub fn click(app: &mut App, x: u16, y: u16) {
         app.input(Event::Mouse(crossterm::event::MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+
+    pub fn mouse(app: &mut App, kind: MouseEventKind, x: u16, y: u16) {
+        app.input(Event::Mouse(crossterm::event::MouseEvent {
+            kind,
             column: x,
             row: y,
             modifiers: KeyModifiers::NONE,
@@ -1172,5 +1690,157 @@ pub(crate) mod tests {
         app.runner = Some(Runner::start(vec![], app.engines.clone(), 1));
         press(&mut app, KeyCode::Char('q'));
         assert!(app.quit, "nothing running: quits");
+    }
+
+    #[test]
+    fn dragging_down_the_list_ticks_every_file_it_passes() {
+        let d = folder();
+        std::fs::write(d.path().join("report.docx"), b"PK\x03\x04").unwrap();
+        let mut app = test_app(d.path());
+        let s = screen(&app, 100, 24);
+        let (x, y0) = find(&s, "IMG_2041.jpg");
+        let (_, y1) = find(&s, "report.docx");
+        click(&mut app, x, y0);
+        for y in y0..=y1 {
+            mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y);
+        }
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x, y1);
+        assert_eq!(app.picked.len(), 3, "{:?}", app.picked);
+        // A drag that starts on a ticked file unticks.
+        screen(&app, 100, 24);
+        click(&mut app, x, y0);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x, y0 + 1);
+        assert_eq!(app.picked.len(), 1);
+    }
+
+    #[test]
+    fn the_path_chips_and_steps_are_buttons() {
+        let d = folder();
+        std::fs::create_dir(d.path().join("raw/day1")).unwrap();
+        let mut app = test_app(&d.path().join("raw/day1"));
+        let s = screen(&app, 110, 24);
+        // `…/raw/day1`: clicking "raw" goes up one folder.
+        let (x, y) = find(&s, "/raw");
+        click(&mut app, x + 1, y);
+        assert_eq!(app.browser.dir, d.path().join("raw"));
+        app.browser.enter(d.path());
+        let s = screen(&app, 110, 24);
+        let (x, y) = find(&s, "PDFs 1");
+        click(&mut app, x, y);
+        assert_eq!(app.browser.only, Some(Family::Pdf));
+        assert_eq!(app.browser.files().count(), 1);
+        let s = screen(&app, 110, 24);
+        let (x, y) = find(&s, "All 3");
+        click(&mut app, x, y);
+        assert_eq!(app.browser.only, None);
+        // The plan step is a button once there's something to plan.
+        app.picked.push(d.path().join("contract.pdf"));
+        let s = screen(&app, 110, 24);
+        let (x, y) = find(&s, "② plan");
+        click(&mut app, x, y);
+        assert_eq!(app.screen, Screen::Plan);
+        let s = screen(&app, 110, 24);
+        let (x, y) = find(&s, "① files");
+        click(&mut app, x, y);
+        assert_eq!(app.screen, Screen::Files);
+    }
+
+    #[test]
+    fn typing_a_filter_narrows_the_list() {
+        let d = folder();
+        let mut app = test_app(d.path());
+        press(&mut app, KeyCode::Char('/'));
+        assert!(app.typing);
+        for c in "2042".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        // Letters went to the filter, not to the keys they'd otherwise be.
+        assert_eq!(app.screen, Screen::Files);
+        assert_eq!(app.browser.files().count(), 1);
+        let s = screen(&app, 100, 24);
+        assert!(s.contains("find 2042") && s.contains("1 of 3"), "{s}");
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.typing && app.browser.entries[app.browser.sel].name == "IMG_2042.jpg");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.browser.files().count(), 3);
+    }
+
+    #[test]
+    fn plan_cells_open_their_pickers_and_the_cross_drops_a_file() {
+        let d = folder();
+        let mut app = test_app(d.path());
+        app.add_files(&[d.path().join("IMG_2041.jpg"), d.path().join("contract.pdf")]);
+        app.screen = Screen::Plan;
+        let s = screen(&app, 120, 30);
+        let (x, y) = find(&s, "Email PDF");
+        click(&mut app, x, y);
+        assert_eq!(app.sel, 1);
+        assert!(matches!(&app.popup, Some(Popup::Picker(p)) if p.kind == PickKind::Preset));
+        // A click in the picker uses that choice.
+        let s = screen(&app, 120, 30);
+        let (x, y) = find(&s, "Grayscale PDF");
+        click(&mut app, x, y);
+        assert_eq!(app.items[1].recipe.preset, "gray-pdf");
+        let s = screen(&app, 120, 30);
+        let (x, y) = find(&s, "webp ");
+        click(&mut app, x, y);
+        assert!(matches!(&app.popup, Some(Popup::Picker(p)) if p.kind == PickKind::Format));
+        app.popup = None;
+        // Right-click: formats too.
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Right), 5, y);
+        assert!(matches!(&app.popup, Some(Popup::Picker(p)) if p.kind == PickKind::Format));
+        app.popup = None;
+        let s = screen(&app, 120, 30);
+        let (x, y) = find(&s, "✕");
+        click(&mut app, x, y);
+        assert_eq!(app.items.len(), 1);
+        assert!(d.path().join("IMG_2041.jpg").exists(), "dropping from the plan leaves the file");
+    }
+
+    #[test]
+    fn settings_change_with_a_click_and_are_kept() {
+        let d = folder();
+        let cfg = tempfile::tempdir().unwrap();
+        // SAFETY: tests that read REMOLD_CONFIG_DIR set their own.
+        unsafe { std::env::set_var("REMOLD_CONFIG_DIR", cfg.path()) };
+        let mut app = test_app(d.path());
+        press(&mut app, KeyCode::Char(','));
+        let s = screen(&app, 100, 30);
+        assert!(s.contains("Bell when done") && s.contains("pick for me"), "{s}");
+        let (x, y) = find(&s, "Bell when done");
+        click(&mut app, x, y);
+        assert!(!app.settings.bell);
+        assert!(matches!(app.popup, Some(Popup::Settings(2))));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.settings.hidden);
+        let saved = Settings::load();
+        assert!(!saved.bell && saved.hidden);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn the_mouse_lights_what_it_is_over_and_scrolls_long_lists() {
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..60 {
+            std::fs::write(d.path().join(format!("IMG_{i}.jpg")), JPG).unwrap();
+        }
+        let mut app = test_app(d.path());
+        let s = screen(&app, 90, 20);
+        assert!(s.contains('┃'), "a scroll bar: {s}");
+        // A click near the bottom of the bar jumps near the end.
+        let (x, y) = (0..90u16)
+            .flat_map(|x| (0..20u16).map(move |y| (x, y)))
+            .find(|&(x, y)| s.lines().nth(y as usize).and_then(|l| l.chars().nth(x as usize)) == Some('│'))
+            .map(|(x, _)| (x, 15))
+            .unwrap();
+        click(&mut app, x, y);
+        assert!(app.browser.sel > 40, "{}", app.browser.sel);
+        mouse(&mut app, MouseEventKind::ScrollUp, 10, 8);
+        assert!(app.browser.sel > 30);
+        mouse(&mut app, MouseEventKind::Moved, 3, 19);
+        assert_eq!(app.hover, Some((3, 19)));
+        screen(&app, 90, 20);
     }
 }

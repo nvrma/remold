@@ -137,7 +137,9 @@ fn tui(a: cli::Args) -> anyhow::Result<()> {
         hook(info);
     }));
     app::mouse_on();
+    app::push_title();
     let result = app::run(&mut terminal, app);
+    app::pop_title();
     app::mouse_off();
     ratatui::restore();
     result

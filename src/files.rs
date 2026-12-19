@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::kind::{self, Kind};
+use crate::kind::{self, Family, Kind};
 
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -15,45 +15,60 @@ pub struct Entry {
     pub size: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Browser {
     pub dir: PathBuf,
-    /// `..` first (unless at /), folders, then files remold can convert.
+    /// What's shown: `..` first (unless at /), folders, then files remold
+    /// can convert, narrowed by the filter and the kind.
     pub entries: Vec<Entry>,
+    /// Everything read from the folder, before the filter.
+    all: Vec<Entry>,
     pub sel: usize,
     /// Files here remold can't convert, which aren't listed.
     pub others: usize,
     pub error: Option<String>,
+    /// Typed with `/`: only names containing it, any case.
+    pub filter: String,
+    /// Only this kind of file.
+    pub only: Option<Family>,
+    pub hidden: bool,
+    /// How many files of each kind are here, for the chips.
+    pub counts: Vec<(Family, usize)>,
 }
 
 impl Browser {
+    #[cfg(test)]
     pub fn open(dir: &Path) -> Self {
-        let mut b = Browser { dir: dir.to_path_buf(), entries: vec![], sel: 0, others: 0, error: None };
+        Self::open_with(dir, false)
+    }
+
+    pub fn open_with(dir: &Path, hidden: bool) -> Self {
+        let mut b = Browser { dir: dir.to_path_buf(), hidden, ..Default::default() };
         b.reload();
-        // Start on the first file, not on "..".
-        b.sel =
-            b.entries.iter().position(|e| !e.is_dir).or(if b.entries.len() > 1 { Some(1) } else { None }).unwrap_or(0);
+        b.first_file();
         b
+    }
+
+    /// Start on the first file, not on "..".
+    pub fn first_file(&mut self) {
+        self.sel = self
+            .entries
+            .iter()
+            .position(|e| !e.is_dir)
+            .or(if self.entries.len() > 1 { Some(1) } else { None })
+            .unwrap_or(0);
     }
 
     pub fn reload(&mut self) {
         let keep = self.entries.get(self.sel).map(|e| e.path.clone());
-        self.entries.clear();
+        self.all.clear();
         self.others = 0;
         self.error = None;
-        if let Some(parent) = self.dir.parent() {
-            self.entries.push(Entry {
-                path: parent.to_path_buf(),
-                name: "..".into(),
-                is_dir: true,
-                kind: None,
-                size: 0,
-            });
-        }
         let rd = match std::fs::read_dir(&self.dir) {
             Ok(rd) => rd,
             Err(e) => {
                 self.error = Some(format!("can't open this folder: {e}"));
+                self.apply();
                 return;
             }
         };
@@ -61,7 +76,7 @@ impl Browser {
         let mut files = Vec::new();
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
+            if name.starts_with('.') && !self.hidden {
                 continue;
             }
             let path = e.path();
@@ -78,16 +93,66 @@ impl Browser {
         let by_name = |a: &Entry, b: &Entry| natural(&a.name, &b.name);
         dirs.sort_by(by_name);
         files.sort_by(by_name);
-        self.entries.extend(dirs);
-        self.entries.extend(files);
+        self.all.extend(dirs);
+        self.all.extend(files);
+        self.apply();
         self.sel = keep.and_then(|k| self.entries.iter().position(|e| e.path == k)).unwrap_or(0);
+    }
+
+    /// Narrow the listing to the filter and the kind.
+    pub fn apply(&mut self) {
+        let keep = self.entries.get(self.sel).map(|e| e.path.clone());
+        let needle = self.filter.to_lowercase();
+        self.counts = Family::ALL
+            .iter()
+            .map(|f| (*f, self.all.iter().filter(|e| e.kind.is_some_and(|k| k.family == *f)).count()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        if self.only.is_some_and(|f| !self.counts.iter().any(|(c, _)| *c == f)) {
+            self.only = None;
+        }
+        self.entries.clear();
+        if let Some(parent) = self.dir.parent() {
+            self.entries.push(Entry {
+                path: parent.to_path_buf(),
+                name: "..".into(),
+                is_dir: true,
+                kind: None,
+                size: 0,
+            });
+        }
+        for e in &self.all {
+            if !needle.is_empty() && !e.name.to_lowercase().contains(&needle) {
+                continue;
+            }
+            if let Some(f) = self.only
+                && (e.is_dir || e.kind.is_none_or(|k| k.family != f))
+            {
+                continue;
+            }
+            self.entries.push(e.clone());
+        }
+        self.sel = keep.and_then(|k| self.entries.iter().position(|e| e.path == k)).unwrap_or(self.sel);
         if self.sel >= self.entries.len() {
-            self.sel = 0;
+            self.sel = self.entries.len().saturating_sub(1);
+        }
+        // A filter lands on the first match.
+        if (!needle.is_empty() || self.only.is_some())
+            && let Some(i) = self.entries.iter().position(|e| e.name != ".." && (!e.is_dir || needle.is_empty()))
+            && self.entries.get(self.sel).is_none_or(|e| e.name == "..")
+        {
+            self.sel = i;
         }
     }
 
+    /// Files shown now.
     pub fn files(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|e| !e.is_dir)
+    }
+
+    /// Files in the folder, whatever the filter.
+    pub fn total_files(&self) -> usize {
+        self.all.iter().filter(|e| !e.is_dir).count()
     }
 
     /// Go into a folder; going up puts the selection on the folder you left.
@@ -95,12 +160,14 @@ impl Browser {
         let from = self.dir.clone();
         self.dir = dir.to_path_buf();
         self.sel = 0;
+        self.filter.clear();
+        self.only = None;
         self.entries.clear();
         self.reload();
         if let Some(i) = self.entries.iter().position(|e| e.path == from) {
             self.sel = i;
-        } else if self.entries.first().is_some_and(|e| e.name == "..") && self.entries.len() > 1 {
-            self.sel = 1;
+        } else {
+            self.first_file();
         }
     }
 }
@@ -259,5 +326,28 @@ mod tests {
         b.enter(&p.join("raw"));
         b.enter(p);
         assert_eq!(b.entries[b.sel].name, "raw", "going up lands on the folder you left");
+    }
+
+    #[test]
+    fn the_listing_narrows_to_a_name_or_a_kind() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path();
+        for f in ["trip.mov", "IMG_1.jpg", "IMG_2.jpg", "report.docx", ".secret.png"] {
+            std::fs::write(p.join(f), b"x").unwrap();
+        }
+        let mut b = Browser::open(p);
+        assert_eq!(b.counts, vec![(Family::Image, 2), (Family::Video, 1), (Family::Doc, 1)]);
+        b.filter = "img".into();
+        b.apply();
+        assert_eq!(b.files().count(), 2);
+        assert_eq!(b.entries[b.sel].name, "IMG_1.jpg", "lands on the first match");
+        b.filter.clear();
+        b.only = Some(Family::Doc);
+        b.apply();
+        let names: Vec<&str> = b.files().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["report.docx"]);
+        assert_eq!(b.total_files(), 4);
+        let b = Browser::open_with(p, true);
+        assert_eq!(b.total_files(), 5, "hidden files when asked");
     }
 }
