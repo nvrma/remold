@@ -58,7 +58,7 @@ which you install yourself; `remold doctor` gives the one line for your system.
 
 ENVIRONMENT:
     REMOLD_CONFIG_DIR=<dir>   settings and presets (default ~/.config/remold,
-                              %APPDATA%\remold on Windows)
+                              %APPDATA%\\remold on Windows)
     REMOLD_NO_MOUSE=1         leave the mouse to the terminal
     REMOLD_NO_SETUP=1         never show the first-run setup
     REMOLD_LOG=1              print the engines' output when a file fails
