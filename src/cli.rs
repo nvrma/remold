@@ -510,14 +510,12 @@ pub fn presets(init: bool) -> i32 {
     }
     let (all, warn) = preset::load();
     let w = all.iter().map(|p| p.id.len()).max().unwrap_or(0);
+    let nw = all.iter().map(|p| p.name.chars().count()).max().unwrap_or(0);
+    let aw = all.iter().map(|p| p.about.chars().count()).max().unwrap_or(0);
     for p in &all {
-        let fams: Vec<&str> = [Family::Image, Family::Video, Family::Audio, Family::Pdf]
-            .iter()
-            .filter(|f| p.applies(**f))
-            .map(|f| f.word())
-            .collect();
+        let fams: Vec<&str> = Family::ALL.iter().filter(|f| p.applies(**f)).map(|f| f.word()).collect();
         let mine = if p.builtin { "" } else { "  (yours)" };
-        println!("{:<w$}  {:<22} {:<38} {}{mine}", p.id, p.name, p.about, fams.join(", "));
+        println!("{:<w$}  {:<nw$}  {:<aw$}  {}{mine}", p.id, p.name, p.about, fams.join(", "));
     }
     match (path, warn) {
         (_, Some(w)) => eprintln!("\nremold: your presets file has a problem: {w}"),
