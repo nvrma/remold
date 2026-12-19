@@ -1,6 +1,6 @@
 [package]
 name = "remold"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Convert and shrink photos, video, audio, PDFs, Word, Excel and slides from one terminal screen, without ever touching the originals"
