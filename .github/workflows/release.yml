@@ -30,7 +30,7 @@ jobs:
   create-release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
       - name: Create the GitHub release as a draft
@@ -55,7 +55,7 @@ jobs:
           - { target: x86_64-pc-windows-msvc, os: windows-latest, cross: false }
           - { target: aarch64-pc-windows-msvc, os: windows-latest, cross: false }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.TAG }}
       - uses: dtolnay/rust-toolchain@stable
