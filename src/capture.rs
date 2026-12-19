@@ -382,8 +382,6 @@ fn capture() {
                 done(it, afters[i].0, afters[i].1, &dir, afters[i].2)
             } else if i == finished {
                 ItemState::Running { frac: Some(0.62), stage: "encoding".into() }
-            } else if i == finished + 1 {
-                ItemState::Running { frac: None, stage: "laying it out with LibreOffice".into() }
             } else {
                 ItemState::Waiting
             };
