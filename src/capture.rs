@@ -297,6 +297,8 @@ fn done(it: &Item, after: u64, engine: &str, dir: &Path, name: &str) -> ItemStat
 #[ignore]
 fn capture() {
     let Some(out) = std::env::var_os("REMOLD_CAPTURE").map(PathBuf::from) else { return };
+    // The pictures draw slot 8 as a soft grey of the page's own.
+    crate::theme::set_selection(Some(ratatui::style::Color::Indexed(8)));
     let _lock = crate::settings::TEST_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::create_dir_all(&out).unwrap();
     let home = tempfile::tempdir().unwrap();

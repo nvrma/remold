@@ -73,7 +73,7 @@ cargo build --release
 
 ### The engines
 
-remold drives these programs, which you install yourself; it never installs anything. Run `remold doctor` (or press <kbd>d</kbd>) to see what works on your computer and get the one line that adds what's missing:
+remold drives these programs. Run `remold doctor` (or press <kbd>d</kbd>) to see what works on your computer and the one line that adds what's missing. Press <kbd>i</kbd> there, or in the first-run setup, and remold runs that line for you in your terminal, once you've seen it and said yes; `remold doctor --install` does the same from the command line. Or install them yourself:
 
 | For | Engine | macOS | Debian / Ubuntu | Windows |
 |---|---|---|---|---|
@@ -191,7 +191,7 @@ max_px = 1600
 - **Stopping is clean.** Every engine runs in its own process group (a process tree on Windows), so Ctrl+C, <kbd>x</kbd> or quitting stops all of it and removes what it started.
 - **Photos lose their location** (and the rest of their metadata) unless you keep it with <kbd>m</kbd> or `--keep-metadata`.
 - **LibreOffice runs on its own.** remold gives it a private settings folder, so it never disturbs a LibreOffice you have open, and removes it when it's done.
-- **Nothing leaves your machine**, and remold never installs anything.
+- **Nothing leaves your machine**, and remold installs nothing unless you press <kbd>i</kbd> and say yes to the exact command.
 
 ## Settings
 
@@ -200,6 +200,7 @@ max_px = 1600
 | Variable | Does |
 |---|---|
 | `REMOLD_NO_MOUSE=1` | leaves the mouse to the terminal |
+| `REMOLD_NO_QUERY=1` | doesn't ask the terminal for its background colour (the selected row is then unfilled) |
 | `REMOLD_NO_SETUP=1` | never shows the first-run setup (`remold --setup` shows it again) |
 | `REMOLD_LOG=1` | prints the engine's output when a file fails on the command line |
 | `NO_COLOR=1` | no colours |
@@ -210,6 +211,7 @@ max_px = 1600
 - Documents are laid out by LibreOffice, so a Word file comes out as LibreOffice prints it: close to Word, not always identical. Markdown loses pictures it can't carry.
 - HDR video from phones becomes ordinary (SDR) video and can look a little flat; tone mapping is on the list.
 - On Windows, use Windows Terminal for the mouse and full colours.
+- Colours come from your terminal theme, so remold matches it, light or dark. The one colour it picks itself is the selected row's, a shade just off your background.
 
 ## Roadmap
 

@@ -434,7 +434,7 @@ pub fn change(before: u64, after: u64) -> String {
 }
 
 /// `remold doctor`.
-pub fn doctor(json: bool) -> i32 {
+pub fn doctor(json: bool, install: bool) -> i32 {
     let e = Engines::detect();
     let rows = e.report();
     if json {
@@ -475,11 +475,50 @@ pub fn doctor(json: bool) -> i32 {
             println!("  {:<14} {}", "", paint("33", &format!("$ {i}")));
         }
     }
-    if let Some(all) = e.install_all() {
-        println!("\nEverything at once:\n  {}", paint("33", &format!("$ {all}")));
+    let Some(all) = e.install_all() else {
+        if install {
+            println!("\nNothing to install.");
+        }
+        return 0;
+    };
+    println!("\nEverything at once:\n  {}", paint("33", &format!("$ {all}")));
+    if !install {
+        println!("\n`remold doctor --install` runs it for you, after asking.");
+        return 0;
     }
-    println!("\nremold never installs anything itself.");
-    0
+    if !std::io::stdin().is_terminal() {
+        eprintln!("\nremold: --install asks first, so it needs a terminal. Run the line above yourself.");
+        return 1;
+    }
+    print!("\nRun it now? Your package manager may ask for your password. [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    let _ = std::io::stdin().read_line(&mut answer);
+    if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
+        println!("Nothing was installed.");
+        return 0;
+    }
+    let status = if cfg!(windows) {
+        std::process::Command::new("powershell").args(["-NoProfile", "-Command", &all]).status()
+    } else {
+        std::process::Command::new("sh").args(["-c", &all]).status()
+    };
+    match status {
+        Ok(s) if s.success() => {
+            let e = Engines::detect();
+            let n = Family::ALL.iter().filter(|f| e.ready(**f)).count();
+            println!("\n✓ Installed. {n} of 7 kinds of file convert on this computer now.");
+            0
+        }
+        Ok(s) => {
+            eprintln!("\nremold: the install stopped with exit code {}", s.code().unwrap_or(-1));
+            1
+        }
+        Err(err) => {
+            eprintln!("\nremold: couldn't start the install: {err}");
+            1
+        }
+    }
 }
 
 /// `remold presets`.

@@ -118,6 +118,7 @@ pub fn key(app: &mut App, code: KeyCode) {
             app.engines = std::sync::Arc::new(Engines::detect());
             app.tell(Tone::Good, "Checked again.");
         }
+        (Step::Engines, KeyCode::Char('i')) => app.offer_install(),
         (Step::Engines, KeyCode::Char('y')) => {
             if let Some(all) = app.engines.install_all() {
                 crate::app::copy(&all);
@@ -380,11 +381,19 @@ fn engines(buf: &mut Buffer, app: &App, body: Rect, footer: u16) {
         buf,
         area.x,
         y,
-        Line::styled("remold never installs anything itself. Install in another terminal, then press r.", faint()),
+        Line::styled(
+            if app.engines.install_all().is_some() {
+                "Press i and remold runs that line here, once you say yes. Or run it yourself, then press r."
+            } else {
+                "remold never installs anything without asking. Install in another terminal, then press r."
+            },
+            faint(),
+        ),
         w,
     );
     let mut pairs = vec![("enter", "next"), ("r", "check again")];
     if app.engines.install_all().is_some() {
+        pairs.push(("i", "install"));
         pairs.push(("y", "copy line"));
     }
     pairs.extend([("←", "back"), ("esc", "skip")]);
@@ -411,10 +420,10 @@ fn output(buf: &mut Buffer, app: &App, setup: &Setup, body: Rect, footer: u16) {
         let on = setup.choice == i;
         let r = Rect::new(area.x, y, w, 2);
         let hot = app.hovered(r);
-        if on {
+        if let Some(c) = selection().filter(|_| on) {
             for yy in y..y + 2 {
                 for x in r.x..r.right() {
-                    buf[(x, yy)].set_bg(ROW_SEL);
+                    buf[(x, yy)].set_bg(c);
                 }
             }
         }

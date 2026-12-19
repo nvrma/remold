@@ -95,6 +95,8 @@ pub enum Popup {
     /// Your settings, with the row that's selected.
     Settings(usize),
     Doctor,
+    /// Run this install line for you?
+    Install(String),
     /// Stop what's running and quit?
     Quit,
     /// The details of one item, by its place in the list.
@@ -194,6 +196,8 @@ pub struct App {
     pub note: Option<(String, Instant)>,
     pub tone: Tone,
     pub quit: bool,
+    /// An install line you said yes to, run by the loop outside the screen.
+    pub install: Option<String>,
     /// Where the mouse is, so what's under it can light up.
     pub hover: Option<(u16, u16)>,
     /// A drag across the file list ticks (or unticks) every row it passes.
@@ -242,6 +246,7 @@ impl App {
             note: None,
             tone: Tone::Info,
             quit: false,
+            install: None,
             hover: None,
             drag: None,
             typing: false,
@@ -295,6 +300,21 @@ impl App {
 
     pub fn hit(&self, area: Rect, act: Act, popup: bool) {
         self.hits.borrow_mut().push(Hit { area, act, popup });
+    }
+
+    /// Ask before running the install line for what's missing.
+    pub fn offer_install(&mut self) {
+        if self.running() {
+            self.tell(Tone::Warn, "Wait until the conversions finish, then install.");
+            return;
+        }
+        match self.engines.install_all() {
+            Some(cmd) => self.popup = Some(Popup::Install(cmd)),
+            None if self.engines.pm.is_none_or(|p| p == crate::engines::Pm::Unknown) => {
+                self.tell(Tone::Warn, "remold can't tell how to install tools on this computer.")
+            }
+            None => self.tell(Tone::Good, "Nothing to install: every engine is here."),
+        }
     }
 
     pub fn running(&self) -> bool {
@@ -706,6 +726,10 @@ impl App {
             self.quit_now();
             return;
         }
+        if let Some(p @ Popup::Install(_)) = self.popup.clone() {
+            self.popup_key(p, k.code);
+            return;
+        }
         if self.setup.is_some() {
             crate::onboarding::key(self, k.code);
             return;
@@ -1106,9 +1130,20 @@ impl App {
                         self.tell(Tone::Good, "Copied the install line.");
                     }
                 }
+                KeyCode::Char('i') => self.offer_install(),
                 KeyCode::Down | KeyCode::Char('j') => self.popup_scroll(true),
                 KeyCode::Up | KeyCode::Char('k') => self.popup_scroll(false),
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') | KeyCode::Char('d') => self.popup = None,
+                _ => {}
+            },
+            Popup::Install(cmd) => match code {
+                KeyCode::Enter | KeyCode::Char('y') => {
+                    self.popup = None;
+                    self.install = Some(cmd);
+                }
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('q') => {
+                    self.popup = if self.setup.is_some() { None } else { Some(Popup::Doctor) };
+                }
                 _ => {}
             },
             Popup::Quit => match code {
@@ -1412,9 +1447,19 @@ impl App {
 
 // ------------------------------------------------------------------ loop
 
+/// While an install runs in the terminal, the input thread stops reading, so
+/// every key goes to the package manager.
+static INPUT_PAUSED: AtomicBool = AtomicBool::new(false);
+static INPUT_IDLE: AtomicBool = AtomicBool::new(false);
+
 fn spawn_input(tx: Sender<Msg>) {
     std::thread::spawn(move || {
         loop {
+            if INPUT_PAUSED.load(Ordering::SeqCst) {
+                INPUT_IDLE.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             match crossterm::event::poll(Duration::from_millis(50)) {
                 Ok(true) => {
                     let Ok(ev) = crossterm::event::read() else { continue };
@@ -1497,6 +1542,64 @@ pub fn mouse_off() {
     }
 }
 
+/// Leave the screen, run the install line you said yes to in this terminal
+/// (so sudo, Homebrew and winget can ask what they need), then come back and
+/// look for the engines again.
+fn run_install(terminal: &mut DefaultTerminal, app: &mut App, cmd: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    INPUT_IDLE.store(false, Ordering::SeqCst);
+    INPUT_PAUSED.store(true, Ordering::SeqCst);
+    let until = Instant::now() + Duration::from_millis(500);
+    while !INPUT_IDLE.load(Ordering::SeqCst) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    mouse_off();
+    ratatui::restore();
+    let before = Family::ALL.iter().filter(|f| app.engines.ready(**f)).count();
+    let mut out = std::io::stdout();
+    writeln!(
+        out,
+        "\n\x1b[1mremold\x1b[0m is installing what's missing. Your package manager may ask for your password."
+    )?;
+    writeln!(out, "\x1b[33m$ {cmd}\x1b[0m\n")?;
+    out.flush()?;
+    let mut shell = if cfg!(windows) {
+        let mut c = std::process::Command::new("powershell");
+        c.args(["-NoProfile", "-Command", cmd]);
+        c
+    } else {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", cmd]);
+        c
+    };
+    let status = shell.status();
+    match &status {
+        Ok(s) if s.success() => writeln!(out, "\n\x1b[32m✓\x1b[0m done")?,
+        Ok(s) => writeln!(out, "\n\x1b[31m✗\x1b[0m stopped with exit code {}", s.code().unwrap_or(-1))?,
+        Err(e) => writeln!(out, "\n\x1b[31m✗\x1b[0m couldn't start it: {e}")?,
+    }
+    write!(out, "Press Enter to go back to remold. ")?;
+    out.flush()?;
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    crossterm::terminal::enable_raw_mode()?;
+    crossterm::execute!(out, crossterm::terminal::EnterAlternateScreen)?;
+    mouse_on();
+    terminal.clear()?;
+    INPUT_PAUSED.store(false, Ordering::SeqCst);
+    app.engines = Arc::new(Engines::detect());
+    let after = Family::ALL.iter().filter(|f| app.engines.ready(**f)).count();
+    match (status.is_ok_and(|s| s.success()), after) {
+        (_, 7) => app.tell(Tone::Good, "Installed. Everything works on this computer now."),
+        (true, n) if n > before => app.tell(Tone::Good, format!("Installed. {n} of 7 kinds of file work now.")),
+        (true, n) => {
+            app.tell(Tone::Warn, format!("The install finished, but still {n} of 7 work. Open a new terminal, then r."))
+        }
+        (false, _) => app.tell(Tone::Bad, "The install didn't finish. Its output is in your terminal's scrollback."),
+    }
+    Ok(())
+}
+
 pub fn run(terminal: &mut DefaultTerminal, mut app: App) -> anyhow::Result<()> {
     let (tx, rx) = channel();
     spawn_input(tx.clone());
@@ -1530,6 +1633,9 @@ pub fn run(terminal: &mut DefaultTerminal, mut app: App) -> anyhow::Result<()> {
         if last_tick.elapsed() >= Duration::from_millis(90) {
             app.tick();
             last_tick = Instant::now();
+        }
+        if let Some(cmd) = app.install.take() {
+            run_install(terminal, &mut app, &cmd)?;
         }
         if app.quit {
             break;
@@ -1804,6 +1910,28 @@ pub(crate) mod tests {
         click(&mut app, x, y);
         assert_eq!(app.items.len(), 1);
         assert!(d.path().join("IMG_2041.jpg").exists(), "dropping from the plan leaves the file");
+    }
+
+    #[test]
+    fn install_asks_first_and_only_runs_on_yes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = test_app(dir.path());
+        let mut e = full();
+        e.gs = None;
+        e.pm = Some(crate::engines::Pm::Brew);
+        app.engines = Arc::new(e);
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Char('i'));
+        let s = screen(&app, 100, 30);
+        assert!(s.contains("install what's missing?") && s.contains("$ brew install ghostscript"), "{s}");
+        assert!(app.install.is_none());
+        // Not now: back to Doctor, nothing to run.
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.popup, Some(Popup::Doctor)) && app.install.is_none());
+        press(&mut app, KeyCode::Char('i'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.install.as_deref(), Some("brew install ghostscript"));
+        assert!(app.popup.is_none());
     }
 
     #[test]

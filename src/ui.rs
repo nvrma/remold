@@ -257,6 +257,9 @@ pub fn draw(f: &mut Frame, app: &App) {
     }
     if let Some(s) = &app.setup {
         crate::onboarding::draw(f, app, s);
+        if let Some(Popup::Install(cmd)) = &app.popup {
+            draw_install(f, app, area, cmd);
+        }
         return;
     }
     {
@@ -276,6 +279,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Some(Popup::Settings(sel)) => draw_settings(f, app, area, *sel),
         Some(Popup::Doctor) => draw_doctor(f, app, area),
         Some(Popup::Quit) => draw_quit(f, app, area),
+        Some(Popup::Install(cmd)) => draw_install(f, app, area, cmd),
         Some(Popup::Log(i)) => draw_log(f, app, area, *i),
         Some(Popup::Picker(_)) => draw_picker(f, app, area),
     }
@@ -531,8 +535,8 @@ fn draw_files(buf: &mut Buffer, app: &App, area: Rect) {
         let sel = i == b.sel;
         let r = Rect::new(list.x, y, rw, 1);
         let hot = !sel && app.popup.is_none() && app.hovered(r);
-        if sel {
-            fill(buf, r, ROW_SEL);
+        if sel && let Some(c) = selection() {
+            fill(buf, r, c);
         }
         let picked = app.picked.contains(&e.path);
         let bar_span = Span::styled(
@@ -738,8 +742,8 @@ fn draw_plan(buf: &mut Buffer, app: &App, area: Rect) {
         let sel = i == app.sel;
         let r = Rect::new(list.x, y, rw, 1);
         let hot = app.popup.is_none() && app.hovered(r);
-        if sel {
-            fill(buf, r, ROW_SEL);
+        if sel && let Some(c) = selection() {
+            fill(buf, r, c);
         }
         let ok = route::check(it.kind, &it.recipe, &app.engines, &it.path).is_ok();
         let (mark, colour) = family(it.kind.family);
@@ -1000,8 +1004,8 @@ fn draw_queue(buf: &mut Buffer, app: &App, area: Rect) {
         let sel = i == app.sel;
         let r = Rect::new(list.x, y, rw, 1);
         let hot = app.popup.is_none() && app.hovered(r);
-        if sel {
-            fill(buf, r, ROW_SEL);
+        if sel && let Some(c) = selection() {
+            fill(buf, r, c);
         }
         let (mark, rest) = status(app, it);
         let mut spans = vec![
@@ -1218,8 +1222,8 @@ fn draw_settings(f: &mut Frame, app: &App, area: Rect, sel: usize) {
         let r = Rect::new(inner.x, y, inner.width, 2);
         let on = i == sel;
         let hot = app.hovered(r);
-        if on {
-            fill(buf, r, ROW_SEL);
+        if on && let Some(c) = selection() {
+            fill(buf, r, c);
         }
         let arrows = if i == 4 { "  ↵" } else { "  ‹ ›" };
         put(
@@ -1323,9 +1327,14 @@ fn draw_doctor(f: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::default());
     let ready = Family::ALL.iter().filter(|f| app.engines.ready(**f)).count();
     lines.push(Line::styled(format!("{ready} of 7 kinds of file convert on this computer."), st(TEXT)));
-    for l in
-        wrap("remold never installs anything. Install in another terminal, then press r. y copies the install line.", w)
-    {
+    for l in wrap(
+        if app.engines.install_all().is_some() {
+            "i installs what's missing, once you say yes. y copies the line instead; r checks again."
+        } else {
+            "remold never installs anything without asking. Install in another terminal, then press r."
+        },
+        w,
+    ) {
         lines.push(Line::styled(l, faint()));
     }
     if let Some(p) = &app.preset_warn {
@@ -1339,7 +1348,8 @@ fn draw_doctor(f: &mut Frame, app: &App, area: Rect) {
     lines_in(buf, app, inner, lines);
     let mut pairs = vec![("r", "check again")];
     if app.engines.install_all().is_some() {
-        pairs.push(("y", "copy install line"));
+        pairs.push(("i", "install"));
+        pairs.push(("y", "copy line"));
     }
     pairs.push(("esc", "close"));
     put_hints(buf, app, inner.x, inner.bottom() - 1, inner.width, &pairs, true);
@@ -1364,6 +1374,31 @@ fn draw_quit(f: &mut Frame, app: &App, area: Rect) {
         inner.width,
     );
     put_hints(buf, app, inner.x, inner.bottom() - 1, inner.width, &[("y", "stop and quit"), ("n", "keep going")], true);
+}
+
+/// Run the install line for you? The exact command, and what happens next.
+fn draw_install(f: &mut Frame, app: &App, area: Rect, cmd: &str) {
+    let w = area.width.saturating_sub(8).min(84);
+    let text = w.saturating_sub(5) as usize;
+    let mut lines: Vec<Line<'static>> =
+        vec![Line::styled("remold will run this in your terminal:", bold(st(TEXT))), Line::default()];
+    for l in wrap(&format!("$ {cmd}"), text) {
+        lines.push(Line::styled(l, bold(st(WARN))));
+    }
+    lines.push(Line::default());
+    for l in wrap(
+        "Your package manager may ask for your password or to agree to its terms; that's between you and it. remold comes back when it's done and checks again.",
+        text,
+    ) {
+        lines.push(Line::styled(l, st(SECONDARY)));
+    }
+    let h = lines.len() as u16 + 4;
+    let inner = card(f, app, area, w, h, "install what's missing?");
+    let buf = f.buffer_mut();
+    for (i, l) in lines.into_iter().enumerate() {
+        put(buf, inner.x, inner.y + i as u16, l, inner.width);
+    }
+    put_hints(buf, app, inner.x, inner.bottom() - 1, inner.width, &[("enter", "install"), ("esc", "not now")], true);
 }
 
 fn draw_log(f: &mut Frame, app: &App, area: Rect, i: usize) {
@@ -1448,7 +1483,9 @@ fn draw_picker(f: &mut Frame, app: &App, area: Rect) {
         let sel = i == pk.sel;
         let hot = app.hovered(r);
         if sel {
-            fill(buf, r, ROW_SEL);
+            if let Some(c) = selection() {
+                fill(buf, r, c);
+            }
         } else if hot {
             put(buf, r.x.saturating_sub(1), y, Line::styled("▏", st(LIVE)), 1);
         }

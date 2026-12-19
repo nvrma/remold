@@ -26,6 +26,7 @@ USAGE:
     remold <files> --to webp      convert without the screen
     remold <files> --preset <id>  convert with a preset
     remold doctor                 what works on this computer, and how to add the rest
+    remold doctor --install       install what's missing, after asking
     remold presets                list the presets (--init writes an example of your own)
     remold --setup                show the first-run setup again
     remold --version | --help
@@ -76,7 +77,9 @@ fn main() {
             println!("remold {}", env!("CARGO_PKG_VERSION"));
             return;
         }
-        Some("doctor") => std::process::exit(cli::doctor(args.iter().any(|a| a == "--json"))),
+        Some("doctor") => {
+            std::process::exit(cli::doctor(args.iter().any(|a| a == "--json"), args.iter().any(|a| a == "--install")))
+        }
         Some("presets") => std::process::exit(cli::presets(args.iter().any(|a| a == "--init"))),
         _ => {}
     }
@@ -135,6 +138,7 @@ fn tui(a: cli::Args) -> anyhow::Result<()> {
     // ratatui::init sets a panic hook that restores the screen; this one
     // also gives the mouse back first.
     let mut terminal = ratatui::init();
+    theme::detect();
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         app::mouse_off();

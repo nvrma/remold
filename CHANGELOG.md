@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0
+
+### Added
+
+- **remold installs what's missing for you, when you say so.** Press <kbd>i</kbd> in the first-run setup or in Doctor: remold shows the exact install line for your system (Homebrew, apt, dnf, pacman, apk, zypper or winget), and only after you say yes runs it in your terminal, where your package manager can ask for your password. Then it checks again. `remold doctor --install` does the same from the command line.
+
+### Changed
+
+- **The selected row reads well in every theme.** It was your theme's "bright black", which is a dark grey on many light themes, so dimmed text on it was hard to read. remold now asks the terminal for its background and uses a shade just off it: a little darker on a light theme, a little lighter on a dark one. Terminals that don't say leave the row unfilled, with the marker and bold name still showing it. Text colours are still your theme's own.
+
 ## 1.0.0
 
 remold becomes a converter for every kind of file you have, with a screen built to be used with the keyboard or the mouse, and it runs on Windows.
