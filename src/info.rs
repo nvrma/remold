@@ -146,7 +146,7 @@ pub fn image_size(path: &Path, e: &Engines) -> Option<(u32, u32)> {
             None => (m.path.clone(), vec!["identify".to_string()]),
         };
         args.extend(["-format".into(), "%w %h\n".into(), format!("{}[0]", path.display())]);
-        let o = Command::new(prog).args(&args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        let o = crate::engines::quiet(Command::new(prog).args(&args)).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
         let text = String::from_utf8_lossy(&o.stdout);
         let mut it = text.split_whitespace();
         if let (Some(w), Some(h)) = (it.next().and_then(|w| w.parse().ok()), it.next().and_then(|h| h.parse().ok())) {
@@ -166,13 +166,13 @@ pub fn has_brackets(path: &Path) -> bool {
 }
 
 fn run(prog: &Path, args: &[&str], path: &Path) -> Option<String> {
-    let o = Command::new(prog).args(args).arg(path).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let o = crate::engines::quiet(Command::new(prog).args(args).arg(path)).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     o.status.success().then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
 pub fn ffprobe(path: &Path, e: &Engines) -> Option<serde_json::Value> {
     let fp = e.ffprobe.as_ref()?;
-    let o = Command::new(&fp.path)
+    let o = crate::engines::quiet(&mut Command::new(&fp.path))
         .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-i"])
         .arg(path)
         .stdin(Stdio::null())

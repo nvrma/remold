@@ -199,6 +199,7 @@ fn catch_signals() {
         let h = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
         libc::signal(libc::SIGINT, h);
         libc::signal(libc::SIGTERM, h);
+        #[cfg(unix)]
         libc::signal(libc::SIGHUP, h);
     }
 }

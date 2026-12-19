@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -29,11 +29,22 @@ jobs:
       # The engines remold drives, so the real-conversion tests run too.
       - name: Install the engines (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg libvips-tools imagemagick ghostscript qpdf
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libvips-tools imagemagick ghostscript qpdf \
+            poppler-utils pandoc libreoffice-nogui
       - name: Install the engines (macOS)
         if: runner.os == 'macOS'
-        run: brew install ffmpeg vips ghostscript qpdf
+        run: |
+          brew install ffmpeg vips ghostscript qpdf poppler pandoc
+          brew install --cask libreoffice
+          echo "/Applications/LibreOffice.app/Contents/MacOS" >> "$GITHUB_PATH"
+      # ffmpeg only: enough to run the image, video and audio tests on Windows.
+      - name: Install the engines (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
       - run: cargo fmt --check
+        if: runner.os != 'Windows'
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - name: What the engines can do here
@@ -44,3 +55,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: shellcheck install.sh .github/scripts/release-plan.sh
+      # The Windows installer has to at least parse; the installer check
+      # workflow runs it for real against a release.
+      - name: Parse install.ps1
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors; exit 1 }

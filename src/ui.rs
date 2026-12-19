@@ -398,16 +398,16 @@ fn draw_footer(buf: &mut Buffer, app: &App, area: Rect) {
 /// The folder as clickable parts: `~ / Pictures / trip`, each one a way up.
 fn crumbs(buf: &mut Buffer, app: &App, x: u16, y: u16, w: u16) {
     let path = tilde(&app.browser.dir);
+    let sep = std::path::MAIN_SEPARATOR;
+    let is_sep = |c: char| c == '/' || c == '\\';
     let mut parts: Vec<String> = Vec::new();
-    if let Some(rest) = path.strip_prefix('/') {
+    if path.starts_with('/') {
         parts.push("/".into());
-        parts.extend(rest.split('/').filter(|p| !p.is_empty()).map(str::to_string));
-    } else {
-        parts.extend(path.split('/').filter(|p| !p.is_empty()).map(str::to_string));
     }
+    parts.extend(path.split(is_sep).filter(|p| !p.is_empty()).map(str::to_string));
     let n = parts.len();
-    // Drop leading parts until it fits.
-    let label = |i: usize, p: &str| if i == 0 || (i == 1 && parts[0] == "/") { p.to_string() } else { format!("/{p}") };
+    // Each part after the first is drawn with the separator before it.
+    let label = |i: usize, p: &str| if i == 0 || (i == 1 && parts[0] == "/") { p.to_string() } else { format!("{sep}{p}") };
     let width = |from: usize| -> usize {
         (from..n).map(|i| label(i, &parts[i]).chars().count()).sum::<usize>() + if from > 0 { 1 } else { 0 }
     };
@@ -421,7 +421,7 @@ fn crumbs(buf: &mut Buffer, app: &App, x: u16, y: u16, w: u16) {
         at += 1;
     }
     for (i, p) in parts.iter().enumerate().skip(from) {
-        let text = if from > 0 && i == from && !p.starts_with('/') { format!("/{p}") } else { label(i, p) };
+        let text = if from > 0 && i == from { format!("{sep}{p}") } else { label(i, p) };
         let tw = text.chars().count() as u16;
         if at + tw > x + w {
             break;

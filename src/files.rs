@@ -206,7 +206,8 @@ pub fn parse_paths(text: &str, cwd: &Path) -> Vec<PathBuf> {
     while let Some(c) = chars.next() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
-            (Some('"'), '\\') => {
+            // On Windows a backslash is a folder separator, never an escape.
+            (Some('"'), '\\') if !cfg!(windows) => {
                 if let Some(n) = chars.next() {
                     cur.push(n);
                 }
@@ -216,7 +217,7 @@ pub fn parse_paths(text: &str, cwd: &Path) -> Vec<PathBuf> {
                 quote = Some(c);
                 started = true;
             }
-            (None, '\\') => {
+            (None, '\\') if !cfg!(windows) => {
                 if let Some(n) = chars.next() {
                     cur.push(n);
                 }
@@ -257,7 +258,7 @@ fn resolve(word: &str, cwd: &Path) -> PathBuf {
         None => word.to_string(),
     };
     let w = match w.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME").map(|h| Path::new(&h).join(rest).display().to_string()).unwrap_or(w),
+        Some(rest) => crate::settings::home().map(|h| h.join(rest).display().to_string()).unwrap_or(w),
         None => w,
     };
     let p = PathBuf::from(w);
@@ -301,6 +302,7 @@ mod tests {
             parse_paths("'/a/my photo.jpg' /b/c.png", cwd),
             vec![PathBuf::from("/a/my photo.jpg"), PathBuf::from("/b/c.png")]
         );
+        #[cfg(unix)]
         assert_eq!(parse_paths("/a/my\\ photo.jpg\n", cwd), vec![PathBuf::from("/a/my photo.jpg")]);
         assert_eq!(parse_paths("file:///a/my%20photo.jpg", cwd), vec![PathBuf::from("/a/my photo.jpg")]);
         assert_eq!(

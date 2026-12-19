@@ -673,7 +673,7 @@ pub fn video(e: &Engines, info: &Info, r: &Recipe, input: &Path, out: &Path, rat
             }
             s = s.arg("-pass").arg(n.to_string()).arg("-passlogfile").arg(log);
             if *n == 1 {
-                return s.args(["-an", "-f", "null", "/dev/null"]);
+                return s.args(["-an", "-f", "null", if cfg!(windows) { "NUL" } else { "/dev/null" }]);
             }
         }
         (Rate::Bitrate(kbps), _) => s = s.arg("-b:v").arg(bitrate(*kbps)),
@@ -873,7 +873,10 @@ mod tests {
         let s =
             video(&e, &info, &r, Path::new("/v.mp4"), Path::new("/o.mp4"), &Rate::Pass(1, 2000, "/t/log".into()), None);
         assert!(
-            line(&s).ends_with("-b:v 2000k -preset medium -pass 1 -passlogfile /t/log -an -f null /dev/null"),
+            line(&s).ends_with(&format!(
+                "-b:v 2000k -preset medium -pass 1 -passlogfile /t/log -an -f null {}",
+                if cfg!(windows) { "NUL" } else { "/dev/null" }
+            )),
             "{}",
             line(&s)
         );

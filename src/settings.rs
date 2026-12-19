@@ -59,6 +59,14 @@ impl Default for Settings {
     }
 }
 
+/// Your home folder: HOME, or USERPROFILE on Windows.
+pub fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+        .map(PathBuf::from)
+}
+
 pub fn config_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("REMOLD_CONFIG_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(d));
@@ -66,7 +74,12 @@ pub fn config_dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(d).join("remold"));
     }
-    std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".config/remold"))
+    if cfg!(windows)
+        && let Some(d) = std::env::var_os("APPDATA").filter(|v| !v.is_empty())
+    {
+        return Some(PathBuf::from(d).join("remold"));
+    }
+    home().map(|h| h.join(".config").join("remold"))
 }
 
 fn file() -> Option<PathBuf> {
@@ -128,10 +141,11 @@ pub fn mark_setup_done() {
 
 /// `~/Pictures/trip` for a path in your home folder.
 pub fn tilde(p: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+    if let Some(home) = home()
         && let Ok(rest) = p.strip_prefix(&home)
     {
-        return if rest.as_os_str().is_empty() { "~".into() } else { format!("~/{}", rest.display()) };
+        let sep = std::path::MAIN_SEPARATOR;
+        return if rest.as_os_str().is_empty() { "~".into() } else { format!("~{sep}{}", rest.display()) };
     }
     p.display().to_string()
 }

@@ -22,6 +22,7 @@ pub enum Pm {
     Pacman,
     Apk,
     Zypper,
+    Winget,
     Unknown,
 }
 
@@ -64,8 +65,47 @@ pub struct Engines {
 fn search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> =
         std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
-    for extra in ["/opt/homebrew/bin", "/usr/local/bin"] {
-        let p = PathBuf::from(extra);
+    let mut extra: Vec<PathBuf> = Vec::new();
+    if cfg!(windows) {
+        // Installers that don't add themselves to PATH: LibreOffice,
+        // Ghostscript (gs\gs10.04.0\bin), ImageMagick, vips.
+        for base in [std::env::var_os("ProgramFiles"), std::env::var_os("ProgramFiles(x86)"), std::env::var_os("LOCALAPPDATA")]
+            .into_iter()
+            .flatten()
+            .map(PathBuf::from)
+        {
+            extra.push(base.join("LibreOffice").join("program"));
+            extra.push(base.join("Pandoc"));
+            for (parent, sub) in [("gs", Some("bin")), (".", None)] {
+                let Ok(rd) = std::fs::read_dir(base.join(parent)) else { continue };
+                let mut found: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                        match sub {
+                            Some(_) => n.starts_with("gs"),
+                            None => n.starts_with("imagemagick") || n.starts_with("vips"),
+                        }
+                    })
+                    .collect();
+                // The newest version first.
+                found.sort();
+                found.reverse();
+                for f in found {
+                    extra.push(match sub {
+                        Some(s) => f.join(s),
+                        None if f.join("bin").is_dir() => f.join("bin"),
+                        None => f,
+                    });
+                }
+            }
+        }
+    } else {
+        extra.push(PathBuf::from("/opt/homebrew/bin"));
+        extra.push(PathBuf::from("/usr/local/bin"));
+    }
+    for p in extra {
         if !dirs.contains(&p) {
             dirs.push(p);
         }
@@ -73,6 +113,7 @@ fn search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+#[cfg(unix)]
 pub fn which(name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     search_dirs()
@@ -81,9 +122,40 @@ pub fn which(name: &str) -> Option<PathBuf> {
         .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
+/// On Windows a program is `name.exe` (or another of PATHEXT's endings).
+#[cfg(windows)]
+pub fn which(name: &str) -> Option<PathBuf> {
+    let exts: Vec<String> = std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".EXE;.CMD;.BAT;.COM".into())
+        .split(';')
+        .filter(|e| !e.is_empty())
+        .map(|e| e.to_ascii_lowercase())
+        .collect();
+    for d in search_dirs() {
+        for ext in &exts {
+            let p = d.join(format!("{name}{ext}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Run a program with no console window of its own on Windows.
+pub fn quiet(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 /// Run a program quietly and return what it printed, stdout then stderr.
 pub fn output(path: &Path, args: &[&str]) -> Option<String> {
-    let o = Command::new(path).args(args).stdin(Stdio::null()).output().ok()?;
+    let o = quiet(Command::new(path).args(args).stdin(Stdio::null())).output().ok()?;
     let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
     s.push_str(&String::from_utf8_lossy(&o.stderr));
     Some(s)
@@ -169,6 +241,9 @@ fn package_manager() -> Pm {
     if cfg!(target_os = "macos") {
         return Pm::Brew;
     }
+    if cfg!(windows) {
+        return Pm::Winget;
+    }
     let text = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
     let mut ids = String::new();
     for l in text.lines() {
@@ -197,6 +272,19 @@ fn package_manager() -> Pm {
 
 /// The package that gives `tool` with this package manager.
 fn package(pm: Pm, tool: &str) -> Option<&'static str> {
+    if pm == Pm::Winget {
+        return Some(match tool {
+            "ffmpeg" => "Gyan.FFmpeg",
+            "vips" => "libvips.libvips",
+            "imagemagick" => "ImageMagick.ImageMagick",
+            "ghostscript" => "ArtifexSoftware.GhostScript",
+            "qpdf" => "QPDF.QPDF",
+            "libreoffice" => "TheDocumentFoundation.LibreOffice",
+            "pandoc" => "JohnMacFarlane.Pandoc",
+            "poppler" => "oschwartz10612.Poppler",
+            _ => return None,
+        });
+    }
     Some(match (tool, pm) {
         ("ffmpeg", Pm::Dnf) => "ffmpeg-free",
         ("ffmpeg", _) => "ffmpeg",
@@ -232,8 +320,16 @@ pub fn install_line(pm: Pm, tools: &[&str]) -> Option<String> {
     if pkgs.is_empty() {
         return None;
     }
+    if pm == Pm::Winget {
+        // One package to an install, as every winget accepts.
+        return Some(pkgs.iter().map(|p| format!("winget install -e --id {p}")).collect::<Vec<_>>().join("; "));
+    }
+    #[cfg(unix)]
     // SAFETY: geteuid has no preconditions.
-    let sudo = if pm != Pm::Brew && unsafe { libc::geteuid() } != 0 { "sudo " } else { "" };
+    let root = unsafe { libc::geteuid() } == 0;
+    #[cfg(not(unix))]
+    let root = false;
+    let sudo = if pm != Pm::Brew && !root { "sudo " } else { "" };
     let cmd = match pm {
         Pm::Brew => "brew install",
         Pm::Apt => "apt install",
@@ -241,7 +337,7 @@ pub fn install_line(pm: Pm, tools: &[&str]) -> Option<String> {
         Pm::Pacman => "pacman -S",
         Pm::Apk => "apk add",
         Pm::Zypper => "zypper install",
-        Pm::Unknown => return None,
+        Pm::Unknown | Pm::Winget => return None,
     };
     // A Homebrew cask can't share a line with formulae.
     let (casks, formulae): (Vec<&str>, Vec<&str>) = pkgs.iter().partition(|p| p.starts_with("--cask"));
@@ -305,7 +401,12 @@ impl Engines {
             let ff = sc.spawn(|| tool("ffmpeg", &["-hide_banner", "-version"]));
             let fp = sc.spawn(|| tool("ffprobe", &["-hide_banner", "-version"]));
             let vips = sc.spawn(|| tool("vips", &["--version"]));
-            let gs = sc.spawn(|| tool("gs", &["--version"]));
+            // Ghostscript on Windows is gswin64c.
+            let gs = sc.spawn(|| {
+                tool("gs", &["--version"])
+                    .or_else(|| tool("gswin64c", &["--version"]))
+                    .or_else(|| tool("gswin32c", &["--version"]))
+            });
             let qpdf = sc.spawn(|| tool("qpdf", &["--version"]));
             let e = Engines {
                 vipsheader: which("vipsheader"),
@@ -760,6 +861,10 @@ pub mod tests {
             "brew install pandoc && brew install --cask libreoffice"
         );
         assert!(install_line(Pm::Apt, &["libreoffice"]).unwrap().ends_with("apt install libreoffice-nogui"));
+        assert_eq!(
+            install_line(Pm::Winget, &["ffmpeg", "libreoffice"]).unwrap(),
+            "winget install -e --id Gyan.FFmpeg; winget install -e --id TheDocumentFoundation.LibreOffice"
+        );
     }
 
     #[test]

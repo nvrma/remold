@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -98,16 +99,34 @@ impl Control {
         self.cancel.store(true, Ordering::SeqCst);
         let pg = self.pgid.load(Ordering::SeqCst);
         if pg > 0 {
-            // SAFETY: signalling a process group we started.
-            unsafe {
-                libc::killpg(pg, libc::SIGTERM);
-            }
+            kill_tree(pg);
         }
     }
 
     fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
     }
+}
+
+/// Stop a step and everything it started.
+#[cfg(unix)]
+fn kill_tree(pg: i32) {
+    // SAFETY: signalling a process group we started.
+    unsafe {
+        libc::killpg(pg, libc::SIGTERM);
+    }
+}
+
+/// Windows has no process groups to signal; taskkill ends the process and
+/// its children (LibreOffice's soffice.bin, for one).
+#[cfg(windows)]
+fn kill_tree(pid: i32) {
+    let _ = crate::engines::quiet(&mut Command::new("taskkill"))
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// A counting semaphore, for "one heavy job at a time".
@@ -300,12 +319,11 @@ impl Ctx<'_> {
             return Err(Fail::Cancelled);
         }
         self.log.push(format!("$ {}", step.line()));
-        let mut child = Command::new(&step.program)
-            .args(&step.args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
+        let mut cmd = Command::new(&step.program);
+        cmd.args(&step.args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let mut child = crate::engines::quiet(&mut cmd)
             .spawn()
             .map_err(|err| Fail::Error(format!("couldn't start {}: {err}", step.program.display())))?;
         self.ctl.pgid.store(child.id() as i32, Ordering::SeqCst);
@@ -996,6 +1014,7 @@ mod tests {
         assert_eq!(out, p.join("scan-pages-1"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn cancelling_stops_the_engine_and_the_queue() {
         use std::os::unix::fs::PermissionsExt;

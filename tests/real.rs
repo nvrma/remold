@@ -6,8 +6,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The tool runs here: starting it is enough (`--version` keeps LibreOffice
+/// from opening a window).
 fn have(tool: &str) -> bool {
-    Command::new("sh").arg("-c").arg(format!("command -v {tool}")).output().is_ok_and(|o| o.status.success())
+    Command::new(tool).arg("--version").stdin(std::process::Stdio::null()).output().is_ok()
 }
 
 fn need(tools: &[&str]) -> bool {
@@ -18,8 +20,11 @@ fn need(tools: &[&str]) -> bool {
     missing.is_empty()
 }
 
+/// Run a command made of plain words (no quoting), in `dir`.
 fn sh(cmd: &str, dir: &Path) {
-    let ok = Command::new("sh").arg("-c").arg(cmd).current_dir(dir).status().unwrap().success();
+    let mut words = cmd.split_whitespace();
+    let prog = words.next().unwrap();
+    let ok = Command::new(prog).args(words).current_dir(dir).status().unwrap().success();
     assert!(ok, "{cmd}");
 }
 

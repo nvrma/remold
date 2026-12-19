@@ -868,8 +868,8 @@ impl App {
                 self.say(if self.settings.hidden { "Showing hidden files." } else { "Hiding hidden files." });
             }
             KeyCode::Char('~') => {
-                if let Some(h) = std::env::var_os("HOME") {
-                    self.browser.enter(Path::new(&h));
+                if let Some(h) = crate::settings::home() {
+                    self.browser.enter(&h);
                     self.look();
                 }
             }
@@ -1720,7 +1720,7 @@ pub(crate) mod tests {
         let mut app = test_app(&d.path().join("raw/day1"));
         let s = screen(&app, 110, 24);
         // `…/raw/day1`: clicking "raw" goes up one folder.
-        let (x, y) = find(&s, "/raw");
+        let (x, y) = find(&s, &format!("{}raw", std::path::MAIN_SEPARATOR));
         click(&mut app, x + 1, y);
         assert_eq!(app.browser.dir, d.path().join("raw"));
         app.browser.enter(d.path());

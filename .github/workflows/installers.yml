@@ -1,0 +1,51 @@
+name: Installers
+
+# Installs the newest release the way people do, on Linux, macOS and
+# Windows, and runs it. Runs after each auto release and by hand.
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Auto release]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install with install.sh
+        run: sh install.sh
+      - name: Run it
+        run: |
+          ~/.local/bin/remold --version
+          ~/.local/bin/remold doctor
+
+  windows:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [pwsh, powershell]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install with install.ps1 (${{ matrix.shell }})
+        shell: ${{ matrix.shell }}
+        run: Get-Content -Raw install.ps1 | Invoke-Expression
+      - name: Run it from a new shell, on the PATH
+        shell: pwsh
+        run: |
+          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + $env:Path
+          remold --version
+          remold doctor
+          'a,b' , '1,2' | Set-Content t.csv
+          remold t.csv --to json
+          Get-Content t.json
