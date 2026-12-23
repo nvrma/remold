@@ -22,6 +22,7 @@ use crate::kind::{Family, Kind};
 use crate::preset::{Recipe, Target, bytes, fit_box, out_name};
 use crate::route::{self, Progress, Rate, Step};
 use crate::settings::Out;
+use crate::table;
 
 #[derive(Debug, Clone)]
 pub struct Job {
@@ -223,6 +224,18 @@ impl From<std::io::Error> for Fail {
     }
 }
 
+/// What an engine prints, line by line. Names inside files (a font, a title)
+/// can be in any encoding, and must not end the reading: an engine whose
+/// output nobody reads is stopped by the system.
+fn lines(from: impl std::io::Read) -> impl Iterator<Item = String> {
+    BufReader::new(from).split(b'\n').map_while(Result::ok).map(|mut l| {
+        if l.last() == Some(&b'\r') {
+            l.pop();
+        }
+        String::from_utf8_lossy(&l).into_owned()
+    })
+}
+
 /// One job's working state.
 struct Ctx<'a> {
     job: &'a Job,
@@ -294,6 +307,12 @@ impl Ctx<'_> {
         p
     }
 
+    /// A temp path as the engines get it: from inside the output folder, whose
+    /// own name can hold signs they'd read as options.
+    fn rel(&self, p: &Path) -> PathBuf {
+        p.strip_prefix(&self.dir).map(Path::to_path_buf).unwrap_or_else(|_| p.to_path_buf())
+    }
+
     fn progress(&mut self, frac: Option<f32>) {
         if self.sent.elapsed() < Duration::from_millis(150) && frac.is_some() {
             return;
@@ -321,6 +340,8 @@ impl Ctx<'_> {
         self.log.push(format!("$ {}", step.line()));
         let mut cmd = Command::new(&step.program);
         cmd.args(&step.args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // Next to the output, so results can go by their plain temp names.
+        cmd.current_dir(step.cwd.as_deref().unwrap_or(&self.dir));
         #[cfg(unix)]
         cmd.process_group(0);
         let mut child = crate::engines::quiet(&mut cmd)
@@ -336,7 +357,7 @@ impl Ctx<'_> {
         let reader = {
             let err_lines = err_lines.clone();
             std::thread::spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                for line in lines(stderr) {
                     let mut l = err_lines.lock().unwrap();
                     l.push(line);
                     if l.len() > 60 {
@@ -347,7 +368,7 @@ impl Ctx<'_> {
         };
         let stdout = child.stdout.take().expect("piped");
         let mut said: Vec<String> = Vec::new();
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+        for line in lines(stdout) {
             if step.progress == Progress::None && !line.trim().is_empty() {
                 // LibreOffice says what went wrong here, not on stderr.
                 said.push(line.clone());
@@ -385,10 +406,11 @@ impl Ctx<'_> {
         if !status.success() {
             let last = errs.iter().rev().find(|l| !l.trim().is_empty()).cloned().unwrap_or_default();
             let name = step.program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            return Err(Fail::Error(if last.is_empty() {
-                format!("{name} stopped with exit code {}", status.code().unwrap_or(-1))
-            } else {
-                format!("{name}: {}", last.trim())
+            return Err(Fail::Error(match (last.trim(), status.code()) {
+                ("", Some(code)) => format!("{name} stopped with exit code {code}"),
+                // Killed from outside, most often for using all the memory.
+                (_, None) => format!("{name} was stopped by the system; the computer may have run out of memory"),
+                (last, _) => format!("{name}: {last}"),
             }));
         }
         self.progress(Some(1.0));
@@ -401,7 +423,7 @@ impl Ctx<'_> {
 
     fn convert(&mut self) -> Result<Outcome, Fail> {
         let job = self.job;
-        let engine = route::check(job.kind, &job.recipe, self.e, &job.input).map_err(|m| {
+        let engine = route::check(job.kind, &job.recipe, self.e).map_err(|m| {
             Fail::Error(match &m.install {
                 Some(i) => format!("{}: {i}", m.why),
                 None => m.why,
@@ -412,13 +434,21 @@ impl Ctx<'_> {
             .map_err(|err| Fail::Error(format!("can't make {}: {err}", self.dir.display())))?;
         let before = std::fs::metadata(&job.input).map(|m| m.len()).unwrap_or(job.info.size);
         let t = job.recipe.target;
+        if job.kind.family == Family::Pdf && info::pdf_locked(&job.input, self.e) {
+            return Err(Fail::Error("it's locked with a password: save a copy without one, then try that".into()));
+        }
         let (made, mut note) = match job.kind.family {
             Family::Image => self.image()?,
             Family::Video | Family::Audio if t.is_audio() => self.audio()?,
             Family::Video | Family::Audio if t == Target::Gif => {
-                self.stage("making the GIF", 1.0);
+                self.stage("picking the colours", 0.4);
+                let colours = self.temp("png");
+                self.exec(&route::gif_colours(self.e, &job.info, &job.recipe, &job.input, &self.rel(&colours)))?;
+                self.next();
+                self.stage("making the GIF", 0.6);
                 let out = self.temp("gif");
-                self.exec(&route::gif(self.e, &job.info, &job.recipe, &job.input, &out))?;
+                let (c, o) = (self.rel(&colours), self.rel(&out));
+                self.exec(&route::gif(self.e, &job.info, &job.recipe, &job.input, &c, &o))?;
                 (out, None)
             }
             Family::Video | Family::Audio => self.video()?,
@@ -426,7 +456,7 @@ impl Ctx<'_> {
             Family::Pdf if t == Target::Txt => {
                 self.stage("reading the text", 1.0);
                 let out = self.temp("txt");
-                self.exec(&route::pdf_text(self.e, &job.input, &out))?;
+                self.exec(&route::pdf_text(self.e, &job.input, &self.rel(&out)))?;
                 (out, None)
             }
             Family::Pdf => self.pages(&job.input.clone())?,
@@ -445,7 +475,6 @@ impl Ctx<'_> {
         }
         if let Some(fit) = job.recipe.fit
             && after > fit
-            && note.is_none()
         {
             note = Some(format!("couldn't get under {}; this is the smallest it got", bytes(fit)));
         }
@@ -461,108 +490,181 @@ impl Ctx<'_> {
         let (job, e) = (self.job, self.e);
         let r = &job.recipe;
         let from = job.kind.format;
+        let input = crate::engines::plain(&job.input);
+        let frames = job.info.frames.unwrap_or(1);
+        // What's left behind when only the first picture fits the format.
+        let first_only = (frames > 1).then(|| match from {
+            "tiff" => format!("only page 1 of {frames}; as a PDF it keeps them all"),
+            _ => "only the first frame; WebP keeps it moving".into(),
+        });
         match r.target {
             Target::Ico => {
                 self.stage("making the icon", 1.0);
                 let out = self.temp("ico");
-                self.exec(&route::ico(e, &job.input, &out, &r.extra_args))?;
-                return Ok((out, None));
+                self.exec(&route::ico(e, &input, &self.rel(&out), &r.extra_args))?;
+                return Ok((out, first_only));
             }
             Target::Pdf => {
-                let jpg = if from == "jpg" {
-                    job.input.clone()
-                } else {
-                    self.stage("preparing the image", 0.5);
-                    let tmp = self.temp("jpg");
-                    let en =
-                        route::image_engine(e, from, "jpg", &job.input).ok_or(Fail::Error("can't read it".into()))?;
-                    self.exec(&route::image(
-                        e,
-                        en,
-                        &job.input,
-                        &tmp,
-                        "jpg",
-                        r.quality,
-                        r.max_px,
-                        r.keep_metadata,
-                        &[],
-                    ))?;
-                    self.next();
-                    tmp
-                };
-                self.stage("making the PDF", 0.5);
-                let out = self.temp("pdf");
-                self.exec(&route::jpeg_to_pdf(e, &jpg, &out))?;
-                return Ok((out, None));
+                let pages = if from == "tiff" { frames } else { 1 };
+                let out = self.image_pdf(&input, pages)?;
+                return Ok((out, first_only.filter(|_| pages == 1)));
             }
             _ => {}
         }
         let ext = r.target.ext();
-        let en = route::image_engine(e, from, ext, &job.input).ok_or(Fail::Error("no engine for this".into()))?;
-        let Some(fit) = r.fit else {
-            self.stage(format!("converting with {}", en.name()), 1.0);
-            let out = self.temp(ext);
-            self.exec(&route::image(
-                e,
-                en,
-                &job.input,
-                &out,
-                ext,
-                r.quality,
-                r.max_px,
-                r.keep_metadata,
-                &r.extra_args,
-            ))?;
-            self.squeeze(ext, &out)?;
-            return Ok((out, None));
+        let moves = frames > 1 && !job.info.scan && r.target == Target::Webp;
+        let moving = if moves { route::animation_engine(e, from) } else { None };
+        let en =
+            moving.or_else(|| route::image_engine(e, from, ext)).ok_or(Fail::Error("no engine for this".into()))?;
+        let pic = route::Pic {
+            ext,
+            q: r.quality,
+            max_px: r.max_px,
+            keep_meta: r.keep_metadata,
+            page: 0,
+            moving: moving.is_some(),
+            extra: &r.extra_args,
         };
-        // Fit under a size: lower the quality first, then the size.
-        let (w, h) = (job.info.width.unwrap_or(4000), job.info.height.unwrap_or(4000));
-        let mut long = fit_box(w, h, r.max_px).0.max(fit_box(w, h, r.max_px).1);
-        let mut tries: Vec<(u8, Option<u32>)> = Vec::new();
-        let start = if r.quality >= 100 { 85 } else { r.quality };
-        let mut q = start;
-        while q >= 45 {
-            tries.push((q, r.max_px));
-            q = q.saturating_sub(10);
+        let (out, note) = match r.fit {
+            Some(fit) => self.fit_image(en, &input, &pic, fit, 1.0)?,
+            None => {
+                self.stage(format!("converting with {}", en.name()), 1.0);
+                (self.picture(en, &input, &pic)?, None)
+            }
+        };
+        if pic.moving && crate::frames::count(&out, "webp") != Some(frames) {
+            return Err(Fail::Error(format!("{} couldn't keep all {frames} frames of the animation", en.name())));
+        }
+        Ok((out, first_only.filter(|_| !pic.moving).or(note)))
+    }
+
+    /// One image, converted and squeezed.
+    fn picture(&mut self, en: route::Engine, input: &Path, pic: &route::Pic) -> Result<PathBuf, Fail> {
+        let out = self.temp(pic.ext);
+        self.exec(&route::image(self.e, en, input, &self.rel(&out), pic))?;
+        self.squeeze(pic.ext, &out)?;
+        Ok(out)
+    }
+
+    /// Fit under a size: lower the quality first, then the size.
+    fn fit_image(
+        &mut self,
+        en: route::Engine,
+        input: &Path,
+        pic: &route::Pic,
+        fit: u64,
+        share: f32,
+    ) -> Result<(PathBuf, Option<String>), Fail> {
+        let info = &self.job.info;
+        let (w, h) = fit_box(info.width.unwrap_or(4000), info.height.unwrap_or(4000), pic.max_px);
+        let mut long = w.max(h);
+        let start = if pic.q >= 100 { 85 } else { pic.q };
+        let mut tries: Vec<(u8, Option<u32>)> = vec![(start, pic.max_px)];
+        // PNG loses nothing, so it has no quality to lower.
+        let mut q = start.saturating_sub(10);
+        while q >= 45 && pic.ext != "png" {
+            tries.push((q, pic.max_px));
+            q -= 10;
         }
         while long > 480 {
             long = (long as f32 * 0.75) as u32;
-            tries.push((70, Some(long)));
+            tries.push((start.min(70), Some(long)));
         }
+        let base = self.base;
         let mut best: Option<(PathBuf, u64)> = None;
         let n = tries.len() as f32;
         for (i, (q, px)) in tries.into_iter().enumerate() {
-            self.base = i as f32 / n;
-            let what = match px {
-                Some(px) if Some(px) != r.max_px => format!("trying quality {q} at {px} px"),
-                _ => format!("trying quality {q}"),
+            let smaller = px.filter(|_| px != pic.max_px);
+            let quality = if pic.ext == "png" { String::new() } else { format!("quality {q}") };
+            let what = match smaller {
+                Some(px) if quality.is_empty() => format!("{px} px"),
+                Some(px) => format!("{quality} at {px} px"),
+                None if quality.is_empty() => "the full size".into(),
+                None => quality.clone(),
             };
-            self.stage(what, 1.0 / n);
-            let out = self.temp(ext);
-            self.exec(&route::image(e, en, &job.input, &out, ext, q, px, r.keep_metadata, &r.extra_args))?;
-            self.squeeze(ext, &out)?;
+            self.base = base + share * i as f32 / n;
+            self.stage(format!("trying {what}"), share / n);
+            let out = self.picture(en, input, &route::Pic { q, max_px: px, ..pic.clone() })?;
             let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(u64::MAX);
-            let better = best.as_ref().is_none_or(|(_, b)| size < *b);
-            if better {
+            if best.as_ref().is_none_or(|(_, b)| size < *b) {
                 best = Some((out, size));
             }
             if size <= fit {
                 let (out, _) = best.unwrap();
-                let note = (q != start || px != r.max_px).then(|| match px {
-                    Some(px) if Some(px) != r.max_px => format!("quality {q}, resized to {px} px to fit"),
-                    _ => format!("quality {q} to fit"),
+                let note = (i > 0).then(|| match smaller {
+                    Some(px) if quality.is_empty() => format!("resized to {px} px to fit"),
+                    Some(px) => format!("{quality}, resized to {px} px to fit"),
+                    None => format!("{quality} to fit"),
                 });
                 return Ok((out, note));
             }
         }
-        let (out, size) = best.ok_or(Fail::Error("nothing came out".into()))?;
-        Ok((out, Some(format!("couldn't get under {}; smallest was {}", bytes(fit), bytes(size)))))
+        let (out, _) = best.ok_or(Fail::Error("nothing came out".into()))?;
+        Ok((out, None))
+    }
+
+    /// An image as a PDF page, or a scanned TIFF as all its pages.
+    fn image_pdf(&mut self, input: &Path, pages: u32) -> Result<PathBuf, Fail> {
+        let (job, e) = (self.job, self.e);
+        let r = &job.recipe;
+        let mut jpgs: Vec<(PathBuf, u32)> = Vec::new();
+        let long = job.info.width.unwrap_or(0).max(job.info.height.unwrap_or(0));
+        let resize = r.max_px.is_some_and(|m| long > m);
+        let engine = route::image_engine(e, job.kind.format, "jpg");
+        if job.kind.format == "jpg" && !resize && r.fit.is_none() && (r.quality >= 90 || engine.is_none()) {
+            // A photo goes in as it is, without its metadata, and its page is
+            // turned the way the photo was taken.
+            let bytes = std::fs::read(&job.input)?;
+            let turn = |o: u16| [(1, 0), (3, 180), (6, 90), (8, 270)].iter().find(|(n, _)| *n == o).map(|(_, t)| *t);
+            if let Some(h) = crate::jpeg::head(&bytes)
+                && let Some(turn) = turn(h.orientation).or(engine.is_none().then_some(0))
+                && (!h.wide || engine.is_none())
+                && let Some(clean) = if r.keep_metadata { Some(bytes.clone()) } else { crate::jpeg::strip(&bytes) }
+            {
+                let tmp = self.temp("jpg");
+                std::fs::write(&tmp, clean)?;
+                jpgs.push((self.rel(&tmp), turn));
+            }
+        }
+        if jpgs.is_empty() {
+            let en = engine.ok_or(Fail::Error("can't read it".into()))?;
+            let each = 0.7 / pages as f32;
+            for page in 0..pages {
+                self.base = each * page as f32;
+                self.stage(
+                    if pages > 1 { format!("preparing page {}", page + 1) } else { "preparing the image".into() },
+                    each,
+                );
+                let pic = route::Pic {
+                    ext: "jpg",
+                    q: r.quality,
+                    max_px: r.max_px,
+                    keep_meta: r.keep_metadata,
+                    page,
+                    moving: false,
+                    extra: &r.extra_args,
+                };
+                let jpg = match r.fit {
+                    // What the PDF around the pictures needs, set aside.
+                    Some(fit) => {
+                        let room = fit.saturating_sub(4_000).max(fit / 2) / pages as u64;
+                        self.fit_image(en, input, &pic, room, each)?.0
+                    }
+                    None => self.picture(en, input, &pic)?,
+                };
+                jpgs.push((self.rel(&jpg), 0));
+            }
+            self.base = 0.7;
+        }
+        self.stage("making the PDF", 0.3);
+        let out = self.temp("pdf");
+        self.exec(&route::jpegs_to_pdf(e, &jpgs, &self.rel(&out)))?;
+        Ok(out)
     }
 
     /// The lossless extra pass, when the tool is there.
     fn squeeze(&mut self, ext: &str, file: &Path) -> Result<(), Fail> {
-        if let Some(step) = route::optimize(self.e, ext, file) {
+        if let Some(step) = route::optimize(self.e, ext, &self.rel(file)) {
             // It's only a bonus: a failure keeps the file as it was.
             match self.exec(&step) {
                 Err(Fail::Cancelled) => return Err(Fail::Cancelled),
@@ -592,7 +694,7 @@ impl Ctx<'_> {
         }
         self.stage("converting the sound", 1.0);
         let out = self.temp(r.target.ext());
-        self.exec(&route::audio(self.e, &job.info, r, kbps, &job.input, &out))?;
+        self.exec(&route::audio(self.e, &job.info, r, kbps, &job.input, &self.rel(&out)))?;
         Ok((out, None))
     }
 
@@ -603,13 +705,15 @@ impl Ctx<'_> {
         let Some(fit) = r.fit else {
             self.stage("encoding", 1.0);
             let out = self.temp(ext);
-            self.exec(&route::video(e, &job.info, r, &job.input, &out, &Rate::Quality, r.max_px))?;
+            self.exec(&route::video(e, &job.info, r, &job.input, &self.rel(&out), &Rate::Quality, r.max_px))?;
             return Ok((out, None));
         };
         let d =
             job.info.duration.filter(|d| *d > 0.0).ok_or(Fail::Error("can't read how long this video is".into()))?;
         let audio = if job.info.has_audio { r.kbps.unwrap_or(128) } else { 0 };
         let mut total = fit as f64 * 8.0 * 0.95 / d / 1000.0;
+        // More than the original has only makes a bigger file.
+        total = total.min((job.info.size as f64 * 8.0 / d / 1000.0).max(400.0));
         let mut note = None;
         for attempt in 0..2 {
             let mut audio = audio;
@@ -640,22 +744,38 @@ impl Ctx<'_> {
             let two_pass = route::video_encoder(e, r.target, true).is_some_and(|en| en.starts_with("lib"));
             if two_pass {
                 let log = self.temp("log");
-                self.base = 0.0;
-                self.stage(if attempt == 0 { "pass 1 of 2" } else { "pass 1 of 2, a bit smaller" }, 0.35);
-                self.exec(&route::video(e, &job.info, &rr, &job.input, &out, &Rate::Pass(1, v, log.clone()), max))?;
-                self.next();
-                self.stage("pass 2 of 2", 0.65);
-                self.exec(&route::video(e, &job.info, &rr, &job.input, &out, &Rate::Pass(2, v, log.clone()), max))?;
-                // x264 leaves its stats next to the log name.
+                // The encoder leaves its notes next to that name.
                 for suffix in ["-0.log", "-0.log.mbtree", "-0.log.temp", "-0.log.mbtree.temp"] {
                     let mut p = log.as_os_str().to_owned();
                     p.push(suffix);
                     self.temps.push(PathBuf::from(p));
                 }
+                self.base = 0.0;
+                self.stage(if attempt == 0 { "pass 1 of 2" } else { "pass 1 of 2, a bit smaller" }, 0.35);
+                self.exec(&route::video(
+                    e,
+                    &job.info,
+                    &rr,
+                    &job.input,
+                    &self.rel(&out),
+                    &Rate::Pass(1, v, self.rel(&log)),
+                    max,
+                ))?;
+                self.next();
+                self.stage("pass 2 of 2", 0.65);
+                self.exec(&route::video(
+                    e,
+                    &job.info,
+                    &rr,
+                    &job.input,
+                    &self.rel(&out),
+                    &Rate::Pass(2, v, self.rel(&log)),
+                    max,
+                ))?;
             } else {
                 self.base = 0.0;
                 self.stage("encoding", 1.0);
-                self.exec(&route::video(e, &job.info, &rr, &job.input, &out, &Rate::Bitrate(v), max))?;
+                self.exec(&route::video(e, &job.info, &rr, &job.input, &self.rel(&out), &Rate::Bitrate(v), max))?;
             }
             let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
             if size <= fit || attempt == 1 {
@@ -682,11 +802,11 @@ impl Ctx<'_> {
             let words = level_words(level);
             self.stage(format!("rewriting at {words}"), 1.0 / n);
             let out = self.temp("pdf");
-            self.exec(&route::pdf(e, level, r.gray, job.info.pages, &job.input, &out, &r.extra_args))?;
+            self.exec(&route::pdf(e, level, r.gray, job.info.pages, &job.input, &self.rel(&out), &r.extra_args))?;
             // qpdf's lossless pass, kept only when it helps.
             let mut out = out;
             if let Some(q) = e.qpdf.as_ref().map(|_| self.temp("pdf")) {
-                let step = route::qpdf(e, &out, &q).expect("qpdf");
+                let step = route::qpdf(e, &self.rel(&out), &self.rel(&q)).expect("qpdf");
                 if self.exec(&step).is_ok()
                     && std::fs::metadata(&q).map(|m| m.len()).unwrap_or(u64::MAX)
                         < std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0)
@@ -719,7 +839,7 @@ impl Ctx<'_> {
         self.stage(what, self.share);
         let ext = job.recipe.target.ext();
         let name = if job.kind.family == Family::Slides { "slide" } else { "page" };
-        self.exec(&route::pages(self.e, ext, job.recipe.quality, self.expect_pages, pdf, &dir, name))?;
+        self.exec(&route::pages(self.e, ext, job.recipe.quality, self.expect_pages, pdf, &self.rel(&dir), name))?;
         Ok((dir, None))
     }
 
@@ -729,18 +849,19 @@ impl Ctx<'_> {
         let (job, e) = (self.job, self.e);
         let (hops, _) = route::office_plan(job.kind, job.recipe.target, e).map_err(|m| Fail::Error(m.why))?;
         let title = job.input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut cur = job.input.clone();
+        let (mut cur, infilter) = self.text_input(&hops)?;
+        let home = job.input.parent();
         let n = hops.len() as f32;
         for (i, hop) in hops.iter().enumerate() {
             self.base = i as f32 / n;
             self.share = 1.0 / n;
             cur = match *hop {
-                route::Hop::Office { filter, ext, infilter } => {
+                route::Hop::Office { filter, ext } => {
                     let word = if filter.starts_with("pdf") { "laying it out" } else { "converting" };
                     self.stage(format!("{word} with LibreOffice"), 1.0 / n);
                     let dir = self.temp("d");
                     std::fs::create_dir_all(&dir)?;
-                    self.exec(&route::office(e, filter, infilter, &cur, &dir))?;
+                    self.exec(&route::office(e, filter, infilter.as_deref().filter(|_| i == 0), &cur, &dir))?;
                     let made: Vec<PathBuf> = std::fs::read_dir(&dir)?
                         .filter_map(|d| d.ok().map(|d| d.path()))
                         .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)))
@@ -756,31 +877,42 @@ impl Ctx<'_> {
                         sheet_names(&dir, &made, &cur);
                         dir
                     } else {
-                        made.into_iter().next().expect("one file")
+                        let one = made.into_iter().next().expect("one file");
+                        if ext == "txt" {
+                            // LibreOffice starts text with a mark that other
+                            // programs show or trip over.
+                            let bytes = std::fs::read(&one)?;
+                            if let Some(rest) = bytes.strip_prefix(b"\xef\xbb\xbf") {
+                                std::fs::write(&one, rest)?;
+                            }
+                        }
+                        one
                     }
                 }
                 route::Hop::Pandoc { from, to, ext } => {
                     self.stage("converting with pandoc", 1.0 / n);
                     let out = self.temp(ext);
-                    self.exec(&route::pandoc(e, from, to, &cur, &out, &title))?;
+                    self.exec(&route::pandoc(e, from, to, &cur, &out, &title, home))?;
                     out
                 }
-                route::Hop::Json { tab } => {
+                route::Hop::Json { own } => {
                     self.stage("writing JSON", 1.0 / n);
-                    let text = std::fs::read(&cur).map(|b| String::from_utf8_lossy(&b).into_owned())?;
-                    let rows = crate::table::parse(&text, if tab { '\t' } else { ',' });
+                    let bytes = std::fs::read(&cur)?;
+                    let (text, sep) =
+                        if own { table::read(&bytes, job.kind.format) } else { (table::decode(&bytes), ',') };
+                    let rows = table::parse(&text, sep);
                     let out = self.temp("json");
-                    let json = serde_json::to_string_pretty(&crate::table::to_json(&rows))
-                        .map_err(|e| Fail::Error(e.to_string()))?;
+                    let json =
+                        serde_json::to_string_pretty(&table::to_json(&rows)).map_err(|e| Fail::Error(e.to_string()))?;
                     std::fs::write(&out, json + "\n")?;
                     self.progress(Some(1.0));
                     out
                 }
                 route::Hop::TsvToCsv => {
                     self.stage("writing CSV", 1.0 / n);
-                    let text = std::fs::read(&cur).map(|b| String::from_utf8_lossy(&b).into_owned())?;
+                    let (text, sep) = table::read(&std::fs::read(&cur)?, job.kind.format);
                     let out = self.temp("csv");
-                    std::fs::write(&out, crate::table::to_csv(&crate::table::parse(&text, '\t')))?;
+                    std::fs::write(&out, table::to_csv(&table::parse(&text, sep)))?;
                     out
                 }
                 route::Hop::Pages => {
@@ -794,6 +926,45 @@ impl Ctx<'_> {
             }
         }
         Ok((cur, None))
+    }
+
+    /// The document as LibreOffice and pandoc can read it, and what to tell
+    /// LibreOffice about it. Text in another encoding goes in as a UTF-8
+    /// copy, under the same name, as LibreOffice names a sheet after its file.
+    fn text_input(&mut self, hops: &[route::Hop]) -> Result<(PathBuf, Option<String>), Fail> {
+        const MOST_ROWS: usize = 1_048_576;
+        let input = self.job.input.clone();
+        let format = self.job.kind.format;
+        let office = matches!(hops.first(), Some(route::Hop::Office { .. }));
+        let pandoc = matches!(hops.first(), Some(route::Hop::Pandoc { .. }));
+        let is_table = matches!(format, "csv" | "tsv");
+        // A web page names its own encoding, which LibreOffice follows.
+        if !(office && (is_table || format == "txt") || pandoc && matches!(format, "md" | "html")) {
+            return Ok((input, None));
+        }
+        let bytes = std::fs::read(&input)?;
+        let (text, infilter) = if is_table {
+            let (text, sep) = table::read(&bytes, format);
+            let rows = table::parse(&text, sep);
+            if rows.len() > MOST_ROWS {
+                let (n, most) = (info::thousands(rows.len() as u64), info::thousands(MOST_ROWS as u64));
+                return Err(Fail::Error(format!(
+                    "it has {n} rows and a spreadsheet holds {most}; JSON keeps them all"
+                )));
+            }
+            let codes = table::code_columns(&rows);
+            (text, Some(route::table_infilter(sep, &codes)))
+        } else {
+            (table::decode(&bytes), office.then(|| "Text (encoded):UTF8".to_string()))
+        };
+        if text.as_bytes() == bytes {
+            return Ok((input, infilter));
+        }
+        let dir = self.temp("d");
+        std::fs::create_dir_all(&dir)?;
+        let copy = dir.join(input.file_name().unwrap_or_default());
+        std::fs::write(&copy, text)?;
+        Ok((copy, infilter))
     }
 
     // ------------------------------------------------------------------ check
@@ -825,6 +996,7 @@ impl Ctx<'_> {
                 let pages = info::pdf_pages(made, e);
                 let want = match job.kind.family {
                     Family::Pdf => job.info.pages,
+                    Family::Image if job.info.scan => Some(job.info.frames.unwrap_or(1)),
                     Family::Image => Some(1),
                     _ => None,
                 };
@@ -874,11 +1046,23 @@ impl Ctx<'_> {
                 if t.is_video() && job.info.has_audio && !got.has_audio {
                     return bad("the sound went missing");
                 }
-                if let (Some(a), Some(b)) = (job.info.duration, got.duration)
+                // The sound of a video can end before the picture does.
+                let sound_only = t.is_audio() && job.info.has_video;
+                let want = if sound_only { job.info.audio_secs.or(job.info.duration) } else { job.info.duration };
+                let off = |a: f64, b: f64| (a - b).abs() > 1.0_f64.max(a * 0.02);
+                if let (Some(a), Some(b)) = (want, got.duration)
                     && t != Target::Gif
-                    && (a - b).abs() > 1.0_f64.max(a * 0.02)
+                    && off(a, b)
                 {
-                    return bad(&format!("it's {} long, the original {}", info::clock(b), info::clock(a)));
+                    // Some files only guess their length: measure before
+                    // calling a good result bad.
+                    match info::measure(&job.input, !t.is_audio(), e) {
+                        Some(real) if off(real, b) => {
+                            return bad(&format!("it's {} long, the original {}", info::clock(b), info::clock(real)));
+                        }
+                        Some(_) => {}
+                        None => return bad(&format!("it's {} long, the original {}", info::clock(b), info::clock(a))),
+                    }
                 }
                 Ok(())
             }

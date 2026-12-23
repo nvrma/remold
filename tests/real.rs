@@ -313,3 +313,135 @@ fn pdfs_give_their_text_and_go_grey() {
     let v = one(p, &[pdf.to_str().unwrap(), "--to", "txt"]);
     assert_eq!(v["status"], "done", "{v}");
 }
+
+/// The average colour of the first picture.
+fn middle(p: &Path) -> [u8; 3] {
+    let o = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(p)
+        .args(["-frames:v", "1", "-vf", "scale=1:1:flags=area", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+        .unwrap();
+    [o.stdout[0], o.stdout[1], o.stdout[2]]
+}
+
+#[test]
+fn see_through_images_get_white_and_animations_keep_moving() {
+    if !need(&["ffmpeg", "ffprobe"]) {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    sh("ffmpeg -v error -f lavfi -i color=c=black@0:size=64x64,format=rgba -frames:v 1 clear.png", p);
+    let out = done(&one(p, &["clear.png", "--to", "jpg"]));
+    assert!(middle(&out).iter().all(|c| *c > 250), "white behind it, not black: {:?}", middle(&out));
+
+    sh("ffmpeg -v error -f lavfi -i testsrc2=size=160x120:rate=10 -t 1 moving.gif", p);
+    let out = done(&one(p, &["moving.gif", "--to", "webp"]));
+    let bytes = std::fs::read(&out).unwrap();
+    let frames = bytes.windows(4).filter(|w| *w == b"ANMF").count();
+    assert_eq!(frames, 10, "every frame is kept");
+    let v = one(p, &["moving.gif", "--to", "png"]);
+    done(&v);
+    assert!(v["note"].as_str().unwrap().contains("only the first frame"), "{v:#}");
+}
+
+#[test]
+fn sound_becomes_lossless_and_can_end_before_the_picture() {
+    if !need(&["ffmpeg", "ffprobe"]) {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    sh("ffmpeg -v error -f lavfi -i sine=duration=2 -c:a pcm_s24le deep.wav", p);
+    let flac = done(&one(p, &["deep.wav", "--to", "flac"]));
+    assert_eq!(probe(&flac, "stream=bits_per_raw_sample"), "24");
+    let wav = done(&one(p, &["deep.flac", "--to", "wav", "-o", "back"]));
+    assert_eq!(probe(&wav, "stream=codec_name"), "pcm_s24le");
+    let samples = |f: &Path| {
+        Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(f).args(["-f", "md5", "-"]).output().unwrap().stdout
+    };
+    assert_eq!(samples(&p.join("deep.wav")), samples(&wav), "the same sound, sample for sample");
+
+    sh(
+        "ffmpeg -v error -f lavfi -i testsrc2=size=320x240:rate=10:duration=6 -f lavfi -i sine=duration=2 \
+         -c:v mpeg4 -c:a aac short.mp4",
+        p,
+    );
+    let mp3 = done(&one(p, &["short.mp4", "--to", "mp3"]));
+    let secs: f64 = probe(&mp3, "format=duration").parse().unwrap();
+    assert!((1.8..2.4).contains(&secs), "{secs}");
+}
+
+#[test]
+fn videos_lose_their_location_unless_kept() {
+    if !need(&["ffmpeg", "ffprobe"]) {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    sh(
+        "ffmpeg -v error -f lavfi -i testsrc2=size=320x240:rate=10:duration=1 -c:v mpeg4 \
+         -metadata location=+12.9716+077.5946/ -metadata title=Beach here.mov",
+        p,
+    );
+    assert!(probe(&p.join("here.mov"), "format_tags=location").contains("12.97"));
+    let out = done(&one(p, &["here.mov", "--to", "mp4"]));
+    assert_eq!(probe(&out, "format_tags=location"), "");
+    assert_eq!(probe(&out, "format_tags=title"), "Beach", "the rest stays");
+    let out = done(&one(p, &["here.mov", "--to", "mp4", "--keep-metadata"]));
+    assert!(probe(&out, "format_tags=location").contains("12.97"));
+}
+
+#[test]
+fn sheets_keep_their_codes_and_accents() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    // As Excel saves it in much of Europe: semicolons, and Windows letters.
+    std::fs::write(p.join("list.csv"), b"name;code;card\nJos\xe9;007;1234567890123456789\n").unwrap();
+    let rows: serde_json::Value = serde_json::from_slice(&sum(&done(&one(p, &["list.csv", "--to", "json"])))).unwrap();
+    assert_eq!(rows[0], serde_json::json!({"name": "José", "code": "007", "card": "1234567890123456789"}));
+    if !need(&[office()]) {
+        return;
+    }
+    let book = done(&one(p, &["list.csv", "--to", "xlsx"]));
+    std::fs::rename(book, p.join("book.xlsx")).unwrap();
+    let text = String::from_utf8(sum(&done(&one(p, &["book.xlsx", "--to", "csv"])))).unwrap();
+    assert_eq!(text.trim_start_matches('\u{feff}'), "name,code,card\nJosé,007,1234567890123456789\n");
+}
+
+#[test]
+fn a_folder_that_links_to_itself_is_read_once() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    std::fs::create_dir(p.join("in")).unwrap();
+    std::fs::write(p.join("in/a.csv"), "x\n1\n").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(".", p.join("in/again")).unwrap();
+    let v = remold(p, &["-r", "in", "in/a.csv", "--to", "json"]);
+    assert_eq!(v.len(), 1, "{v:?}");
+}
+
+#[test]
+fn photos_become_upright_pdf_pages_without_their_metadata() {
+    if !need(&["ffmpeg", if cfg!(windows) { "gswin64c" } else { "gs" }]) {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    sh("ffmpeg -v error -f lavfi -i testsrc2=size=640x480 -frames:v 1 -q:v 3 plain.jpg", p);
+    // The same photo, marked "turn me a quarter to the right" as phones do.
+    let plain = sum(&p.join("plain.jpg"));
+    let exif: &[u8] = b"\xff\xe1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    std::fs::write(p.join("phone.jpg"), [&plain[..2], exif, &plain[2..]].concat()).unwrap();
+    let out = done(&one(p, &["phone.jpg", "--to", "pdf", "--quality", "95"]));
+    let pdf = sum(&out);
+    let has = |what: &[u8]| pdf.windows(what.len()).any(|w| w == what);
+    assert!(!has(b"Exif"), "no metadata inside");
+    if need(&["pdftoppm"]) {
+        sh("pdftoppm -r 20 -png -singlefile phone.pdf page", p);
+        let size = probe(&p.join("page.png"), "stream=width,height");
+        let (w, h) = size.split_once('\n').unwrap();
+        assert!(w.parse::<u32>().unwrap() < h.parse::<u32>().unwrap(), "stands upright: {size}");
+    }
+}

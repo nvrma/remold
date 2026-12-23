@@ -124,7 +124,7 @@ Run `remold` in a folder. The first time, a four-step setup welcomes you, shows 
 
 <img src="docs/screens/files.svg" alt="The file browser in ~/Pictures/trip, with chips for each kind of file, five files ticked, and the selected Word report described at the bottom." width="880">
 
-**② Plan.** Each file gets its kind's usual preset. Click a file's target or preset (or press <kbd>t</kbd> and <kbd>p</kbd>) to change it, <kbd>+</kbd> <kbd>-</kbd> turn the quality, <kbd>m</kbd> keeps or removes a photo's metadata, and <kbd>o</kbd> switches where results go. In a picker, <kbd>a</kbd> uses the choice for every file of that kind. The bottom of the screen says exactly what will be made, where, and with which engine.
+**② Plan.** Each file gets its kind's usual preset. Click a file's target or preset (or press <kbd>t</kbd> and <kbd>p</kbd>) to change it, <kbd>+</kbd> <kbd>-</kbd> turn the quality, <kbd>m</kbd> keeps or removes a photo's metadata or a video's location, and <kbd>o</kbd> switches where results go. In a picker, <kbd>a</kbd> uses the choice for every file of that kind. The bottom of the screen says exactly what will be made, where, and with which engine.
 
 <img src="docs/screens/picker.svg" alt="The format picker for a Word report: PDF, ODT, rich text, plain text, Markdown, web page and EPUB, each with a line on when to use it." width="880">
 
@@ -165,7 +165,7 @@ It prints one line per file and exits with 1 if any file failed, or 130 if you p
 
 | From | To |
 |---|---|
-| **Images:** JPG, PNG, WebP, HEIC, AVIF, GIF, TIFF, BMP | WebP, JPG, PNG, AVIF, ICO, a one-page PDF |
+| **Images:** JPG, PNG, WebP, HEIC, AVIF, GIF, TIFF, BMP | WebP (animated ones keep moving), JPG, PNG, AVIF, ICO, a PDF |
 | **Video:** MP4, MOV, MKV, WebM, AVI | MP4 (H.264, HEVC or AV1), WebM, GIF, or just the sound |
 | **Audio:** MP3, WAV, FLAC, M4A, AAC, Ogg, Opus | MP3, M4A, Opus, FLAC, WAV |
 | **PDFs** | a smaller or grayscale PDF, PNG or JPG pages, plain text |
@@ -191,7 +191,7 @@ remold reads what a file is from its first bytes, not its name, so a `photo.jpg`
 | `gif` | video | a GIF at 15 fps, 480 px wide, colours picked from the clip |
 | `smaller-audio` | audio, video | M4A at 160 kbps |
 | `podcast-audio` | audio, video | Opus at 64 kbps mono |
-| `lossless-audio` | audio | FLAC: nothing lost, half the size of WAV |
+| `lossless-audio` | audio | FLAC: nothing lost, about half the size of WAV |
 | `email-pdf` | PDFs | images at 150 dpi; lower if it's still over 10 MB |
 | `gray-pdf` | PDFs | a grayscale PDF for printing in black and white |
 | `pdf-pages` | PDFs | every page as a PNG, in a folder |
@@ -225,7 +225,7 @@ max_px = 1600
 - **Results are checked before they're kept.** Each one is written to a hidden temp file next to where it goes, then read back: images must open, videos must have their picture and sound and the same length, PDFs the same page count, Office files must be real Office files and JSON must parse. Only then is it moved into place, so a crash never leaves half a file.
 - **No gain, no file.** When you're shrinking and the result isn't smaller, it's thrown away and remold says so.
 - **Stopping is clean.** Every engine runs in its own process group (a process tree on Windows), so Ctrl+C, <kbd>x</kbd> or quitting stops all of it and removes what it started.
-- **Photos lose their location** (and the rest of their metadata) unless you keep it with <kbd>m</kbd> or `--keep-metadata`.
+- **Photos and videos lose their location** (photos the rest of their metadata too) unless you keep it with <kbd>m</kbd> or `--keep-metadata`.
 - **LibreOffice runs on its own.** remold gives it a private settings folder, so it never disturbs a LibreOffice you have open, and removes it when it's done.
 - **Nothing leaves your machine**, and remold installs nothing unless you press <kbd>i</kbd> and say yes to the exact command.
 
@@ -244,14 +244,15 @@ max_px = 1600
 ## Good to know
 
 - Estimates in the plan (`~7.7 MB`) are rough guides for picking a preset; the sizes after are real. Documents have no estimate.
-- Documents are laid out by LibreOffice, so a Word file comes out as LibreOffice prints it: close to Word, not always identical. Markdown loses pictures it can't carry.
-- HDR video from phones becomes ordinary (SDR) video and can look a little flat; tone mapping is on the list.
+- Documents are laid out by LibreOffice, so a Word file comes out as LibreOffice prints it: close to Word, not always identical. A document's pictures don't come along to plain text or Markdown.
+- HDR video from phones stays HDR in HEVC and AV1, and is tone-mapped to ordinary colours for everything else. That needs an ffmpeg with the zscale filter; without it, the colours look a little flat.
+- CSV and TSV files can use commas, semicolons, tabs or `|`, in UTF-8, UTF-16 or Windows' own encoding. Codes that start with a zero, and numbers too long for Excel, are kept as text.
 - On Windows, use Windows Terminal for the mouse and full colours.
 - Colours come from your terminal theme, so remold matches it, light or dark. The one colour it picks itself is the selected row's, a shade just off your background.
 
 ## Roadmap
 
-- Image previews in the plan, a watched folder, a presets screen, HDR tone mapping.
+- Image previews in the plan, a watched folder, a presets screen.
 - Combine PDFs and images into one PDF, OCR for scanned PDFs, subtitles.
 - Your own converters in TOML, and running on a machine you pick from [drawer](https://github.com/nvrma/drawer).
 

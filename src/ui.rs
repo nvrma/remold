@@ -300,6 +300,8 @@ fn draw_header(buf: &mut Buffer, app: &App, area: Rect) {
     let steps = [(Screen::Files, "files"), (Screen::Plan, "plan"), (Screen::Queue, "convert")];
     let at = steps.iter().position(|(s, _)| *s == app.screen).unwrap_or(0);
     let can = |s: Screen| match s {
+        // A running batch stays in sight.
+        Screen::Files | Screen::Plan if app.running() => false,
         Screen::Files => true,
         Screen::Plan => !app.items.is_empty() || !app.picked.is_empty(),
         Screen::Queue => app.runner.is_some(),
@@ -745,7 +747,7 @@ fn draw_plan(buf: &mut Buffer, app: &App, area: Rect) {
         if sel && let Some(c) = selection() {
             fill(buf, r, c);
         }
-        let ok = route::check(it.kind, &it.recipe, &app.engines, &it.path).is_ok();
+        let ok = route::check(it.kind, &it.recipe, &app.engines).is_ok();
         let (mark, colour) = family(it.kind.family);
         let tx = r.x + (3 + file_w + 1 + type_w + 1 + size_w + 5) as u16;
         let target_r = Rect::new(tx, y, target_w as u16, 1);
@@ -862,11 +864,18 @@ fn draw_plan(buf: &mut Buffer, app: &App, area: Rect) {
         put_hints(buf, app, x, y, 30, &[("−", "lower"), ("+", "higher")], false);
         x += 22;
     }
-    if it.kind.family == Family::Image && !matches!(r.target, Target::Ico | Target::Pdf) {
-        let label = if r.keep_metadata { "metadata kept" } else { "metadata removed" };
+    let has_place = it.kind.family == Family::Image && r.target != Target::Ico
+        || it.kind.family == Family::Video && r.target.is_video();
+    if has_place {
+        let label = match (it.kind.family, r.keep_metadata) {
+            (Family::Image, true) => "metadata kept",
+            (Family::Image, false) => "metadata removed",
+            (_, true) => "location kept",
+            (_, false) => "location removed",
+        };
         put_hints(buf, app, x + 2, y, w.saturating_sub(x - area.x + 2), &[("m", label)], false);
     }
-    match route::check(it.kind, &it.recipe, &app.engines, &it.path) {
+    match route::check(it.kind, &it.recipe, &app.engines) {
         Ok(engine) => {
             let to = tilde(&app.planned_path(it));
             put(
@@ -1118,7 +1127,7 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect) {
                 ("p", "preset: an outcome, like Web image or Document to PDF"),
                 ("t", "format: WebP, MP4, Word, CSV…"),
                 ("+ -  ← →", "quality (or bitrate) up and down"),
-                ("m", "keep or remove a photo's metadata"),
+                ("m", "keep or remove metadata and location"),
                 ("o", "results next to the originals, or in a remolded folder"),
                 ("x", "drop a file from the plan (the file stays)"),
                 ("a  esc", "back to the files, to add more"),

@@ -24,7 +24,7 @@ Before a pull request: `cargo fmt`, `cargo clippy --all-targets -- -D warnings` 
 | `route.rs` | which engine does a conversion, and its exact command; nothing here runs anything, so every command is tested |
 | `job.rs` | running conversions: temp files, checks, safe names, stopping |
 | `engines.rs`, `info.rs` | finding the engines, what they can do, and reading facts about files |
-| `table.rs` | CSV and TSV, read by remold itself |
+| `table.rs`, `jpeg.rs`, `frames.rs` | CSV and TSV, a JPEG's metadata, and how many frames an image has, read by remold itself |
 | `app.rs`, `ui.rs`, `onboarding.rs` | the screen: state and input, drawing, the first-run setup |
 | `cli.rs` | the command line |
 | `capture.rs` | the README's and website's screen pictures, drawn by the app itself |

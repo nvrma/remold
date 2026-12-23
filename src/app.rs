@@ -396,7 +396,7 @@ impl App {
         }
         if skipped > 0 {
             self.say(format!(
-                "{skipped} file{} skipped: not an image, video, audio file or PDF",
+                "{skipped} file{} skipped: not something remold can convert",
                 if skipped == 1 { "" } else { "s" }
             ));
         }
@@ -508,7 +508,7 @@ impl App {
             if it.info.is_none() {
                 it.info = Some(info::probe(&it.path, it.kind, &engines));
             }
-            match route::check(it.kind, &it.recipe, &engines, &it.path) {
+            match route::check(it.kind, &it.recipe, &engines) {
                 Ok(_) => {
                     it.state = ItemState::Waiting;
                     jobs.push(Job {
@@ -593,7 +593,7 @@ impl App {
                         label: p.name.clone(),
                         about: p.about.clone(),
                         value: PickValue::Preset(p.id.clone()),
-                        missing: route::check(it.kind, &r, &self.engines, &it.path).err().map(|m| m.why),
+                        missing: route::check(it.kind, &r, &self.engines).err().map(|m| m.why),
                         current: it.recipe.preset == p.id,
                         recipe: Some(r),
                     }
@@ -612,7 +612,7 @@ impl App {
                         label,
                         about: t.about(fam).into(),
                         value: PickValue::Format(t),
-                        missing: route::check(it.kind, &r, &self.engines, &it.path).err().map(|m| m.why),
+                        missing: route::check(it.kind, &r, &self.engines).err().map(|m| m.why),
                         current: it.recipe.target == t,
                         recipe: Some(r),
                     }
@@ -996,16 +996,18 @@ impl App {
             KeyCode::Char('+') | KeyCode::Char('=') | KeyCode::Right => self.nudge(true),
             KeyCode::Char('-') | KeyCode::Char('_') | KeyCode::Left => self.nudge(false),
             KeyCode::Char('m') => {
-                if let Some(it) = self.items.get_mut(self.sel).filter(|i| i.kind.family == Family::Image) {
+                let has = |i: &&mut Item| matches!(i.kind.family, Family::Image | Family::Video);
+                if let Some(it) = self.items.get_mut(self.sel).filter(has) {
                     it.recipe.keep_metadata = !it.recipe.keep_metadata;
-                    let words = if it.recipe.keep_metadata {
-                        "Keeping the photo's metadata, location included."
-                    } else {
-                        "Removing metadata and location."
+                    let words = match (it.kind.family, it.recipe.keep_metadata) {
+                        (Family::Image, true) => "Keeping the photo's metadata, location included.",
+                        (Family::Image, false) => "Removing metadata and location.",
+                        (_, true) => "Keeping where it was filmed.",
+                        (_, false) => "Removing where it was filmed.",
                     };
                     self.say(words);
                 } else {
-                    self.say("Only photos have metadata to keep or remove.");
+                    self.say("Only photos and videos have a location to keep or remove.");
                 }
             }
             KeyCode::Char('o') => self.toggle_out(),
@@ -1318,6 +1320,10 @@ impl App {
         match act {
             Act::Key(code) => self.key(KeyEvent::new(code, KeyModifiers::NONE)),
             Act::Card | Act::Track(_) => {}
+            // Leaving a batch that's running would lose sight of it.
+            Act::Go(_) if self.running() => {
+                self.tell(Tone::Warn, "Still converting: wait, or stop everything with X first.")
+            }
             Act::Go(s) => match s {
                 Screen::Files => {
                     self.popup = None;
@@ -1611,6 +1617,22 @@ pub fn run(terminal: &mut DefaultTerminal, mut app: App) -> anyhow::Result<()> {
     for (p, k) in pending {
         app.ask(&p, k);
     }
+    crate::cli::catch_signals();
+    let result = watch(terminal, &mut app, &rx);
+    // Let cancelled jobs clean up their temp files before leaving, also when
+    // the window was closed.
+    if let Some(r) = &app.runner {
+        r.cancel_all();
+        let until = Instant::now() + Duration::from_secs(5);
+        while r.running() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    if crate::cli::stopped() { Ok(()) } else { result }
+}
+
+/// Draw, and take what comes, until it's time to go.
+fn watch(terminal: &mut DefaultTerminal, app: &mut App, rx: &Receiver<Msg>) -> anyhow::Result<()> {
     let mut last_tick = Instant::now();
     loop {
         let t = app.title_now();
@@ -1619,7 +1641,7 @@ pub fn run(terminal: &mut DefaultTerminal, mut app: App) -> anyhow::Result<()> {
             app.title = t;
         }
         app.hits.borrow_mut().clear();
-        terminal.draw(|f| crate::ui::draw(f, &app))?;
+        terminal.draw(|f| crate::ui::draw(f, app))?;
         match rx.recv_timeout(Duration::from_millis(90)) {
             Ok(msg) => {
                 app.handle(msg);
@@ -1635,18 +1657,10 @@ pub fn run(terminal: &mut DefaultTerminal, mut app: App) -> anyhow::Result<()> {
             last_tick = Instant::now();
         }
         if let Some(cmd) = app.install.take() {
-            run_install(terminal, &mut app, &cmd)?;
+            run_install(terminal, app, &cmd)?;
         }
-        if app.quit {
+        if app.quit || crate::cli::stopped() {
             break;
-        }
-    }
-    // Let cancelled jobs clean up their temp files before leaving.
-    if let Some(r) = &app.runner {
-        r.cancel_all();
-        let until = Instant::now() + Duration::from_secs(5);
-        while r.running() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(50));
         }
     }
     Ok(())

@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+
+- **Animations keep moving.** An animated GIF or WebP becomes an animated WebP with every frame. Before, only the first frame came through, without a word. Where a format can only hold one picture (JPG, PNG), remold now says so.
+- **HDR video from phones keeps its colours.** It's tone-mapped to ordinary colours for H.264, WebM and GIF, where it used to look washed out, and stays HDR in HEVC and AV1. This needs an ffmpeg with the zscale filter, which most have.
+- **Videos lose their location too**, as photos already did, unless you keep it with <kbd>m</kbd> or `--keep-metadata`. The title and the rest stay.
+- **Every page of a scanned TIFF** goes into its PDF, not just the first.
+
+### Fixed
+
+- **FLAC and WAV work.** remold said the ffmpeg on your computer couldn't make them. 24-bit sound stays 24-bit.
+- **Colours stay right.** Photos from recent phones and cameras (Display P3, Adobe RGB) came out duller, because their colour profile was dropped without converting the colours.
+- **See-through PNGs become JPGs on white**, not black.
+- **Phone photos stand upright in a PDF**, and their location and other metadata stay out of it.
+- **CSV files keep what's in them.** Codes such as `007`, long card or order numbers and phone numbers stay as written in Excel workbooks and JSON. Files with semicolons or tabs are split into columns, and accents from Excel's older encodings and UTF-16 are read properly, in text and Markdown files too.
+- **Markdown keeps its pictures**, whichever folder you run remold in.
+- **Sound from a video that ends before the picture** no longer fails its check, nor do files that only guess their own length. Recordings that don't know their length at all can be fitted under a size.
+- **PDFs with Chinese, Japanese or Korean font names** no longer stop Ghostscript, and a password-protected PDF gets a clear message.
+- **Closing the terminal window stops the conversion** and removes the half-made file. The engine used to carry on in the background.
+- **Long clips as GIFs use about a tenth of the memory.** Four minutes took 2 GB.
+- Files and folders with `%` or `[ ]` in their names work with every engine.
+- A folder that links back to itself is read once with `-r`, and a file named twice is converted once.
+- Pages of PDFs with 1,000 pages or more sort in order.
+- Icons from pictures that aren't square keep their shape.
+- `extra_args` in your presets now reach vips too.
+- Clicking the steps at the top during a conversion no longer loses sight of it.
+- When a file can't be made small enough for the size you asked for, remold always says so.
+
 ## 1.1.0
 
 ### Added

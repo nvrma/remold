@@ -1,6 +1,7 @@
 //! remold without the screen: `remold IMG_*.heic --to webp`, for scripts,
 //! with the same presets and the same safety rules as the app.
 
+use std::collections::HashSet;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -94,7 +95,12 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
 pub fn expand(files: &[PathBuf], recursive: bool) -> (Vec<(PathBuf, Kind)>, Vec<String>) {
     let mut out = Vec::new();
     let mut skipped = Vec::new();
-    fn walk(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
+    /// `seen` holds the folders opened, so a link back up doesn't go round
+    /// and round.
+    fn walk(dir: &Path, recursive: bool, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+        if !seen.insert(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
+            return;
+        }
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
         entries.sort();
@@ -106,7 +112,7 @@ pub fn expand(files: &[PathBuf], recursive: bool) -> (Vec<(PathBuf, Kind)>, Vec<
             if p.is_dir() {
                 // Never back into what remold made.
                 if recursive && p.file_name().is_none_or(|n| n != crate::settings::FOLDER) {
-                    walk(&p, recursive, out);
+                    walk(&p, recursive, seen, out);
                 }
             } else if kind::by_name(&p).is_some() {
                 out.push(p);
@@ -117,7 +123,7 @@ pub fn expand(files: &[PathBuf], recursive: bool) -> (Vec<(PathBuf, Kind)>, Vec<
         let abs = absolute(f);
         if abs.is_dir() {
             let mut found = Vec::new();
-            walk(&abs, recursive, &mut found);
+            walk(&abs, recursive, &mut HashSet::new(), &mut found);
             for p in found {
                 if let Some(k) = kind::detect(&p) {
                     out.push((p, k));
@@ -128,11 +134,13 @@ pub fn expand(files: &[PathBuf], recursive: bool) -> (Vec<(PathBuf, Kind)>, Vec<
         } else {
             match kind::detect(&abs) {
                 Some(k) => out.push((abs, k)),
-                None => skipped.push(format!("{}: not an image, video, audio file or PDF", f.display())),
+                None => skipped.push(format!("{}: not something remold can convert", f.display())),
             }
         }
     }
-    out.dedup_by(|a, b| a.0 == b.0);
+    // The same file named twice is converted once.
+    let mut had = HashSet::new();
+    out.retain(|(p, _)| had.insert(p.clone()));
     (out, skipped)
 }
 
@@ -173,6 +181,9 @@ pub fn recipe_for(kind: Kind, a: &Args, presets: &[Preset]) -> Result<Recipe, St
         r.fit = None;
     }
     if let Some(s) = a.max_size {
+        if r.target.is_lossless() {
+            return Err(format!("{} is lossless, so its size can't be chosen; try --to m4a", r.target.name()));
+        }
         r.fit = Some(s);
     }
     if a.max_px.is_some() {
@@ -193,7 +204,12 @@ extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
 }
 
-fn catch_signals() {
+/// Someone asked remold to stop: Ctrl+C, a closed window, a shutdown.
+pub fn stopped() -> bool {
+    STOP.load(Ordering::SeqCst)
+}
+
+pub fn catch_signals() {
     // SAFETY: the handler only stores to an atomic.
     unsafe {
         let h = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
@@ -246,7 +262,7 @@ pub fn run(a: Args) -> i32 {
                 continue;
             }
         };
-        if let Err(m) = route::check(kind, &recipe, &engines, &path) {
+        if let Err(m) = route::check(kind, &recipe, &engines) {
             let fix = m.install.map(|i| format!(" ({i})")).unwrap_or_default();
             eprintln!("remold: skipping {shown}: {}{fix}", m.why);
             failed += 1;
@@ -259,7 +275,7 @@ pub fn run(a: Args) -> i32 {
         for j in &jobs {
             let (name, _) = out_name(&j.input, j.kind, &j.recipe);
             let to = planned(&j.out.dir_for(&j.input), &name, &j.input);
-            let engine = route::check(j.kind, &j.recipe, &engines, &j.input).unwrap_or("");
+            let engine = route::check(j.kind, &j.recipe, &engines).unwrap_or("");
             if a.json {
                 results.push(serde_json::json!({
                     "input": j.input, "output": to, "status": "planned", "engine": engine, "recipe": j.recipe,
@@ -297,7 +313,7 @@ pub fn run(a: Args) -> i32 {
     let (mut saved_before, mut saved_after, mut done, mut cancelled) = (0u64, 0u64, 0usize, false);
     let mut progress: std::collections::BTreeMap<usize, (f32, String)> = Default::default();
     loop {
-        if STOP.load(Ordering::SeqCst) && !cancelled {
+        if stopped() && !cancelled {
             cancelled = true;
             runner.cancel_all();
             if live {

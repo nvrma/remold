@@ -50,6 +50,8 @@ pub struct Engines {
     pub pdftotext: Option<Tool>,
     /// ffmpeg's encoders: libx264, libx265, libopus, ...
     pub encoders: BTreeSet<String>,
+    /// ffmpeg can turn HDR into ordinary colours (zscale and tonemap).
+    pub tonemap: bool,
     /// vips operations: jpegsave, webpsave, heifload, ...
     pub vips_ops: BTreeSet<String>,
     /// vips can really write AVIF (heifsave needs an AV1 encoder plugin).
@@ -197,11 +199,17 @@ fn parse_encoders(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// `vips -l foreign` lists classes like VipsForeignSaveWebpFile; keep the
-/// operation names: webpsave, heifload, jpegsave.
+/// `vips -l foreign` lists classes and their operations, such as
+/// `VipsForeignLoadNsgifFile (gifload), load GIF …`; keep the operation
+/// names: webpsave, heifload, gifload.
 fn parse_vips_ops(text: &str) -> BTreeSet<String> {
     let mut ops = BTreeSet::new();
     for word in text.split_whitespace() {
+        if let Some(op) = word.strip_prefix('(').and_then(|w| w.trim_end_matches(',').strip_suffix(')'))
+            && (op.ends_with("load") || op.ends_with("save"))
+        {
+            ops.insert(op.to_string());
+        }
         for (prefix, verb) in [("VipsForeignSave", "save"), ("VipsForeignLoad", "load")] {
             if let Some(rest) = word.strip_prefix(prefix) {
                 let base = rest.trim_end_matches(['.', ',', '(', ')']);
@@ -366,16 +374,83 @@ fn find_office() -> Option<PathBuf> {
     })
 }
 
+/// A private folder for what remold needs while it runs, made the first
+/// time it's asked for and removed when remold ends.
+static SCRATCH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+fn scratch() -> Option<&'static Path> {
+    // Tests only look at commands: no folder to leave behind.
+    if cfg!(test) {
+        return Some(Path::new("/nowhere/remold"));
+    }
+    SCRATCH
+        .get_or_init(|| {
+            // Made new, never one that's already there: the temp folder is
+            // shared with everyone on the computer.
+            (0..100).map(|i| std::env::temp_dir().join(format!("remold-{}-{i}", std::process::id()))).find(|d| {
+                #[cfg(unix)]
+                let new = std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(d);
+                #[cfg(not(unix))]
+                let new = std::fs::create_dir(d);
+                new.is_ok()
+            })
+        })
+        .as_deref()
+}
+
 /// The folder LibreOffice keeps its settings in while remold runs it. One per
-/// remold, so it never trips over a LibreOffice you have open, and removed
-/// when remold ends.
+/// remold, so it never trips over a LibreOffice you have open.
 pub fn office_profile() -> PathBuf {
-    std::env::temp_dir().join(format!("remold-office-{}", std::process::id()))
+    scratch().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir).join("office")
+}
+
+/// An sRGB colour profile, for ImageMagick, which has none of its own.
+pub fn srgb() -> Option<PathBuf> {
+    static FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| {
+        let p = scratch()?.join("srgb.icc");
+        std::fs::write(&p, include_bytes!("srgb.icc")).ok().map(|_| p)
+    })
+    .clone()
+}
+
+/// The same file under a name every engine reads as a name. vips and
+/// ImageMagick take `[1]` for options, and ffmpeg and Ghostscript take `%d`
+/// for a number to fill in, so a path with those gets a link without them.
+pub fn plain(path: &Path) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    if !path.to_string_lossy().contains(['[', ']', '%']) {
+        return path.to_path_buf();
+    }
+    let Some(dir) = scratch() else { return path.to_path_buf() };
+    let mut h = std::hash::DefaultHasher::new();
+    path.hash(&mut h);
+    let ext: String = path
+        .extension()
+        .map(|e| e.to_string_lossy().chars().filter(char::is_ascii_alphanumeric).collect())
+        .unwrap_or_default();
+    let link = dir.join(format!("in-{:x}.{ext}", h.finish()));
+    if std::fs::symlink_metadata(&link).is_ok() {
+        return link;
+    }
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(path, &link);
+    // Windows wants a right for links that most people don't have.
+    #[cfg(windows)]
+    let made = std::fs::hard_link(path, &link).or_else(|_| std::fs::copy(path, &link).map(|_| ()));
+    match made {
+        Ok(()) => link,
+        // Two threads asked at once: the other one made it.
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => link,
+        Err(_) => path.to_path_buf(),
+    }
 }
 
 /// Remove what remold kept for itself while it ran.
 pub fn cleanup() {
-    let _ = std::fs::remove_dir_all(office_profile());
+    if let Some(Some(d)) = SCRATCH.get() {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 fn word_list(text: &str) -> BTreeSet<String> {
@@ -435,6 +510,12 @@ impl Engines {
             && let Some(text) = output(&t.path, &["-hide_banner", "-encoders"])
         {
             e.encoders = parse_encoders(&text);
+        }
+        if let Some(t) = &e.ffmpeg
+            && let Some(text) = output(&t.path, &["-hide_banner", "-filters"])
+        {
+            let has = |name: &str| text.lines().any(|l| l.split_whitespace().nth(1) == Some(name));
+            e.tonemap = has("zscale") && has("tonemap");
         }
         e.magick = tool("magick", &["-version"]).or_else(|| {
             // On macOS and others, `convert` can be an unrelated tool; check it.
@@ -796,10 +877,14 @@ pub mod tests {
                 "png",
                 "mjpeg",
                 "libwebp",
+                "libwebp_anim",
+                "flac",
+                "pcm_s16le",
             ]
             .iter()
             .map(|s| s.to_string())
             .collect(),
+            tonemap: true,
             vips_ops: ["jpegload", "jpegsave", "pngload", "pngsave", "webpload", "webpsave", "heifload", "heifsave"]
                 .iter()
                 .map(|s| s.to_string())
@@ -840,9 +925,11 @@ pub mod tests {
 
     #[test]
     fn vips_operations_and_imagemagick_formats_are_parsed() {
-        let ops =
-            parse_vips_ops("VipsForeignSaveWebpFile (webpsave), VipsForeignLoadHeifFile VipsForeignSaveSpngTarget");
+        let ops = parse_vips_ops(
+            "VipsForeignSaveWebpFile (webpsave), VipsForeignLoadHeifFile VipsForeignSaveSpngTarget VipsForeignLoadNsgifFile (gifload), load GIF with libnsgif (.gif),",
+        );
         assert!(ops.contains("webpsave") && ops.contains("heifload") && ops.contains("spngsave"), "{ops:?}");
+        assert!(ops.contains("gifload"), "the operation, not only the class: {ops:?}");
         let (r, w) = parse_im_formats(
             "   Format  Module    Mode  Description\n------\n     HEIC            r--   Apple\n      ICO* ICON      rw+   Microsoft icon\n",
         );
