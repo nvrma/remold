@@ -5,7 +5,7 @@
 ### Added
 
 - **Animations keep moving.** An animated GIF or WebP becomes an animated WebP with every frame. Before, only the first frame came through, without a word. Where a format can only hold one picture (JPG, PNG), remold now says so.
-- **HDR video from phones keeps its colours.** It's tone-mapped to ordinary colours for H.264, WebM and GIF, where it used to look washed out, and stays HDR in HEVC and AV1. This needs an ffmpeg with the zscale filter, which most have.
+- **HDR video from phones keeps its colours.** It's tone-mapped to ordinary colours for H.264, WebM and GIF, where it used to look washed out, and stays HDR in HEVC and AV1. This needs an ffmpeg with the zscale filter.
 - **Videos lose their location too**, as photos already did, unless you keep it with <kbd>m</kbd> or `--keep-metadata`. The title and the rest stay.
 - **Every page of a scanned TIFF** goes into its PDF, not just the first.
 
