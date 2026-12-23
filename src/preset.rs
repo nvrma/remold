@@ -461,8 +461,11 @@ impl Recipe {
         if self.gray {
             parts.push("in shades of grey".into());
         }
-        if kind.family == Family::Image && t != Target::Ico && t != Target::Pdf {
+        if kind.family == Family::Image && t != Target::Ico {
             parts.push(if self.keep_metadata { "metadata kept" } else { "metadata and location removed" }.into());
+        }
+        if kind.family == Family::Video && t.is_video() {
+            parts.push(if self.keep_metadata { "location kept" } else { "location removed" }.into());
         }
         if !self.extra_args.is_empty() {
             parts.push(format!("plus {}", self.extra_args.join(" ")));

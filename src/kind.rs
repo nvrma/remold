@@ -198,6 +198,10 @@ fn looks_like_text(path: &Path) -> bool {
     let mut buf = vec![0u8; 8192];
     let Ok(n) = f.read(&mut buf) else { return false };
     let head = &buf[..n];
+    // UTF-16, as Excel's "Unicode text", is half zeros but starts with a mark.
+    if head.starts_with(&[0xff, 0xfe]) || head.starts_with(&[0xfe, 0xff]) {
+        return true;
+    }
     if head.contains(&0) {
         return false;
     }

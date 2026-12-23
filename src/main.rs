@@ -4,8 +4,10 @@ mod capture;
 mod cli;
 mod engines;
 mod files;
+mod frames;
 mod info;
 mod job;
+mod jpeg;
 mod kind;
 mod onboarding;
 mod preset;
@@ -42,7 +44,7 @@ OPTIONS (with files):
     -j, --jobs <n>         how many to convert at once
     -r, --recursive        go into folders inside folders
     -n, --dry-run          show what would be made, make nothing
-        --keep-metadata    keep EXIF and location in photos (removed by default)
+        --keep-metadata    keep EXIF in photos, location in photos and videos
         --json             print the results as JSON
 
 remold never changes or deletes an original. Each result is written to a
@@ -149,6 +151,10 @@ fn tui(a: cli::Args) -> anyhow::Result<()> {
     let result = app::run(&mut terminal, app);
     app::pop_title();
     app::mouse_off();
-    ratatui::restore();
+    let _ = ratatui::try_restore();
+    // Terminal's own clean-up prints when it can't, which aborts if the window
+    // is gone: put the cursor back here, and leave the rest.
+    let _ = terminal.show_cursor();
+    std::mem::forget(terminal);
     result
 }
